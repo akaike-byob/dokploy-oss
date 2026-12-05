@@ -4,8 +4,13 @@ import { useEffect } from "react";
 import { api } from "@/utils/api";
 import { useWhitelabeling } from "@/utils/hooks/use-whitelabeling";
 import { ImpersonationBar } from "../dashboard/impersonation/impersonation-bar";
-import { HubSpotWidget } from "../shared/HubSpotWidget";
+import { useHubSpotChat } from "../shared/analytics";
 import Page from "./side";
+
+const PAGES_WITHOUT_PLAN = [
+	"/dashboard/settings/billing",
+	"/dashboard/settings/profile",
+];
 
 interface Props {
 	children: React.ReactNode;
@@ -26,11 +31,14 @@ export const DashboardLayout = ({ children, metaName }: Props) => {
 	});
 
 	const isChatEnabled = isCloud === true && currentPlan === "startup";
+	useHubSpotChat(isChatEnabled);
 
 	const { data: onboardingStatus } = api.project.onboardingStatus.useQuery();
 	const shouldRedirectToOnboarding =
 		router.pathname !== "/dashboard/home" &&
-		onboardingStatus?.shouldShowOnboarding === true;
+		!PAGES_WITHOUT_PLAN.includes(router.pathname) &&
+		(onboardingStatus?.shouldShowOnboarding === true ||
+			onboardingStatus?.requiresPlan === true);
 
 	useEffect(() => {
 		if (shouldRedirectToOnboarding) {
@@ -52,12 +60,6 @@ export const DashboardLayout = ({ children, metaName }: Props) => {
 				</Head>
 			)}
 			<Page>{children}</Page>
-			{isChatEnabled && (
-				<>
-					<HubSpotWidget />
-				</>
-			)}
-
 			{haveRootAccess === true && <ImpersonationBar />}
 		</>
 	);

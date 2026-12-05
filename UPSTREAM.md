@@ -3,7 +3,7 @@
 This fork tracks Dokploy `main`, the branch carrying the released version tags. It is level with:
 
 ```
-f67fab0675652f8a819e6962f1e510ea0e2ee53b   # v0.30.5
+bf3f844117a5f4ef09c658a643c5b798ca9ca117   # v0.31.8
 ```
 
 ## Why the history starts fresh
@@ -75,8 +75,9 @@ What each pass is looking for:
 
 - **Behaviour that changes for data already in the database.** A new default, a widened enum, a
   column whose absence used to mean one thing, a permission that gates what was ungated. Ask what
-  an existing row does under the new code, not what a fresh install does. This is the failure the
-  `dockerContextPath` entry below records, and reading the diff is what found it.
+  an existing row does under the new code, not what a fresh install does. Upstream v0.30.5 made
+  an empty `dockerContextPath` mean the repository root, which broke the build of every
+  application configured before the field existed. Reading the diff is what found it.
 - **The pull request behind a suspicious commit.** `gh api repos/Dokploy/dokploy/pulls/<n>` gives
   the description and the discussion; `gh api repos/Dokploy/dokploy/commits/<sha>/check-runs` gives
   what CI said about the commit that was merged. A red `pr-check (test)`, no linked issue and no
@@ -149,10 +150,10 @@ Upstream files edited here, and therefore the only places a sync can conflict:
 - `apps/dokploy/esbuild.config.ts` - builds `setup.ts` into `dist/setup.mjs` and this fork's
   `provision-host.ts` into `dist/provision-host.mjs`, so the published image can run the app's own
   host bootstrap. `install.sh` depends on both.
-- `packages/server/src/lib/auth.ts` - sets `requireLocalEmailVerified` to `IS_CLOUD`. better-auth
-  defaults it to true and then refuses to link a social identity to an existing account whose email
-  is unverified. A self-hosted panel disables email verification, so every local account stays
-  unverified and every first Google or SSO sign-in would fail with "account not linked".
+- `packages/server/src/lib/auth.ts` - holds the sign-in rules in "Panel sign-in" below:
+  `requireLocalEmailVerified` is true on every panel, the first owner's self-hosted sign-up counts
+  as verified, `github` and `google` are not trusted providers, and `@better-auth/sso` runs with
+  `organizationProvisioning: { disabled: true }`.
   It also grants the registered SSO issuers' origins on `/sso` paths, from
   `lib/sso-trusted-origins.ts`. The SSO plugin will not fetch a discovery document from an origin
   missing from `trustedOrigins`, and Dokploy keeps that list on the owner's user row with no UI to
@@ -176,66 +177,74 @@ Upstream files edited here, and therefore the only places a sync can conflict:
   and the repository URLs as build arguments declared after the expensive layers.
   `NEXT_PUBLIC_PANEL_REPO_URL` has to be one of them: Next.js inlines it into the client bundle
   as it compiles, so it cannot be changed on a running container.
-- `apps/dokploy/drizzle/` and its `meta/_journal.json` - carry one migration of this fork's own,
-  `0191_loud_carmella_unuscione`, for the `socialAuthProvider` table. Upstream numbers its
-  migrations sequentially, so a sync brings files that collide with it. Two things need doing.
+- `apps/dokploy/drizzle/` and its `meta/_journal.json` - carry five migrations of this fork's
+  own: `0212_loud_carmella_unuscione` and `0216_ensure_social_auth_provider`, for the
+  `socialAuthProvider` table, then `0213_backup_user_set_null`,
+  `0214_disable_enforce_sso_without_provider` and `0215_grandfather_verified_emails`, described
+  among the fixes below. Upstream numbers its migrations sequentially, so a sync brings files that
+  collide with them. Two things need doing.
 
-  Renumber this fork's migration to sit after the last one the sync brought, renaming both
-  `<tag>.sql` and `meta/<idx>_snapshot.json`, and rebuild that snapshot as upstream's newest
-  snapshot plus this fork's table, with `prevId` set to the id of the snapshot before it. The
-  numbers cannot simply coexist: `meta/0181_snapshot.json` is one filename whoever wrote it.
+  Renumber this fork's migrations to sit after the last one the sync brought, in their current
+  order, renaming both `<tag>.sql` and `meta/<idx>_snapshot.json`. Rebuild each snapshot as
+  upstream's newest snapshot plus this fork's changes, with `prevId` set to the id of the snapshot
+  before it. The numbers cannot simply coexist: `meta/0181_snapshot.json` is one filename whoever
+  wrote it.
 
-  Keep the `when` of this fork's migration exactly as generated, at 1787171678956, and check that
-  every migration the sync brought carries a later one. Drizzle applies a migration only when
+  Keep the `when` of each fork migration exactly as generated: 1787171678956, 1796493614939,
+  1796496032998, 1796497827956 and 1796498801901. Drizzle applies a migration only when
   `folderMillis` exceeds the single newest `created_at` in `drizzle.__drizzle_migrations`, read
   once before the loop and never during it, so the index and the array order decide nothing. A
-  panel that already ran this fork's migration holds that timestamp as its newest, which skips the
-  fork's entry a second time and applies every upstream one above it. If a sync ever brings a
-  migration timestamped below it, raise that one to just above, and never lower a timestamp a
-  released image already applied.
-- `packages/server/src/utils/filesystem/directory.ts`,
-  `packages/server/src/utils/builders/docker-file.ts`,
-  `apps/dokploy/components/dashboard/application/build/show.tsx` - an empty `dockerContextPath`
-  builds from the Dockerfile's own directory, and the form's placeholder says so rather than
-  claiming `.`.
+  panel that ran `0216_ensure_social_auth_provider` holds 1796498801901 as its newest and skips
+  every entry at or below it. From the first release that carries 0216, check that every migration
+  a sync brings has a `when` above 1796498801901; raise any that does not to just above, and never
+  lower a timestamp a released image already applied.
 
-  Upstream made an empty value mean the repository root, in
-  [PR #5231](https://github.com/Dokploy/dokploy/pull/5231), merged into v0.30.5. Every application
-  configured before that field existed has an empty value, so the change moves what `COPY` resolves
-  against and the build fails on the first line naming a file beside the Dockerfile. The panel says
-  nothing; the deploy simply stops working.
+  Upstream's `0181_dashing_havok` to `0185_needy_kingpin` carry raised timestamps here,
+  1787171678957 to 1787171678961, above the socialAuthProvider migration that images from
+  `222720ef5` already applied. Taking upstream's journal puts their original values back; restore
+  these five every sync. Without them, a panel on that image skips 0181 to 0185 and fails at 0188.
 
-  This is a defect upstream has not yet noticed rather than a decision it made. The pull request
-  came from a first-time contributor who read the input's placeholder, `default: .`, and changed the
-  code to match the text instead of the text to match the code. It carries no linked issue and no
-  maintainer review. Its `pr-check (test)` job failed on the merged commit, because upstream's own
-  `application.real.test.ts` builds `deno/Dockerfile` from the examples repository and that build
-  needs the Dockerfile's directory as context; it was merged anyway, and v0.30.5 was tagged hours
-  later the same day. A second contributor has since reported on the pull request that `canary` is
-  red for everyone and asked for the fallback to be reverted.
-
-  Drop this divergence once upstream reverts, and check first that the revert is real rather than a
-  test loosened around the new behaviour. If upstream instead keeps the repository root on purpose,
-  taking it needs a migration that writes the Dockerfile's directory into `dockerContextPath` for
-  every application still holding an empty one, so no deploy changes meaning.
+  `0216` repeats `0212` idempotently for a panel converted in place from upstream v0.30.3 or
+  later, whose newest migration is already above 0212. Converting from upstream v0.30.0 to v0.30.2
+  fails: those panels rerun the raised 0181, whose `CREATE TYPE` exists. Upgrade such a panel to
+  upstream v0.30.3 or later first. `apps/dokploy/migration.ts` logs a failed migration and starts
+  the panel anyway, so check its log after a conversion.
 - `.github/workflows/` - upstream's release automation publishes to Dokploy's own registries and
   pushes to Dokploy's other repositories, so it is absent, and so is `upgrade-integration-test.yml`,
-  which upgrades between upstream's published image tags. `image.yml` publishes this fork's image to
+  which upgrades between upstream's published image tags. `format.yml` is absent too: it pushes
+  autofix commits through upstream's own bot. `image.yml` publishes this fork's image to
   Docker Hub; `pull-request.yml` is upstream's, unchanged.
 - `apps/dokploy/pages/_error.tsx`, `apps/dokploy/components/layouts/onboarding-layout.tsx`,
+  `apps/dokploy/components/dashboard/onboarding/onboarding-shell.tsx`,
   `apps/dokploy/components/dashboard/settings/web-server/update-server.tsx`,
-  `apps/dokploy/server/api/routers/notification.ts` and the seven templates in
+  `apps/dokploy/server/api/routers/notification.ts` and the nine templates in
   `packages/server/src/emails/emails/` - point their repository, releases, issues and logo links at
   this fork, from `apps/dokploy/lib/panel-repo.ts` and `services/panel-build.ts`. Upstream's links
   describe a build the operator is not running. New upstream screens arrive with the hardcoded
   Dokploy links; check for them after a sync.
-- `apps/dokploy/pages/dashboard/settings/sso.tsx` - drops upstream's `GoogleAuthSettings` card. The
-  Google form lives in this fork's own SSO settings instead, since upstream's is source-available.
-- `packages/server/src/index.ts`, `packages/server/src/db/schema/index.ts` - export this fork's own
-  modules (`services/panel-build.ts`, `lib/social-auth-providers.ts`, `lib/sso-trusted-origins.ts`,
-  `db/schema/social-auth.ts`) alongside upstream's.
-- `packages/server/package.json` - committed with the `src` exports that `switch:dev` writes, so a
-  fresh clone typechecks without building first. `pnpm build` rewrites it to `dist` and back.
+- `apps/dokploy/pages/dashboard/settings/sso.tsx` - renders this fork's `GoogleAuthSettings` card,
+  from `components/proprietary/auth/google-auth-settings.tsx`, above the SSO settings. Upstream has
+  no Google card on this page.
+- `apps/dokploy/__test__/api/update-server.test.ts` - expects the update to pull `PANEL_IMAGE`,
+  this fork's image, where upstream's test expects `dokploy/dokploy`.
+- `apps/dokploy/__test__/ownership/sso-sign-in.test.ts` - absent. It tests the licence check in
+  upstream's source-available SSO router; this fork's router has no licence tier and shows SSO
+  whenever a provider is registered.
+- `apps/dokploy/server/api/utils/audit.ts` - `SENSITIVE_QUERY_PATHS` omits `sso.one`,
+  `licenseKey.getEnterpriseSettings` and `auditLog.export`, which exist only in upstream's
+  source-available routers. `audit-stream.test.ts` fails on any listed query the router lacks.
+- `packages/server/src/index.ts`, `packages/server/src/db/schema/index.ts` - export this fork's
+  `services/social-auth.ts` and `db/schema/social-auth.ts`, and the ported
+  `services/certificate-conflicts.ts`, alongside upstream's. `services/panel-build.ts`,
+  `lib/social-auth-providers.ts` and `lib/sso-trusted-origins.ts` are imported by subpath.
+- `apps/dokploy/scripts/panel-version.mjs` - computes the version `image.yml` stamps on this fork's
+  image, above the upstream base it builds from.
+- Upstream tests adjusted to a fix below, with no assertion loosened: `backups/volume-backup-tar-exit`,
+  `compose/registry-login`, `domain/domain-create-authz`, `git-provider/clone-token-header`,
+  `traefik/concurrent-domains`, `traefik/server/update-server-config`,
+  `traefik/standalone-traefik-recreate`, `traefik/update-traefik-router`,
+  `traefik/traefik-files-server-organization` and `ownership/transfer-ownership`, all `.test.ts` under
+  `apps/dokploy/__test__/`.
 - `README.md` and `install.sh` - describe and install this fork's image rather than upstream's.
   Upstream's installer is a separate repository; this one is the fork's own.
 - `.env.production` - tracked here with `PORT` and `NODE_ENV`, because `Dockerfile` copies it into
@@ -247,10 +256,6 @@ This fork also carries fixes for defects it found in upstream's code while revie
 one is upstream's file, so a later sync brings upstream's version back the moment upstream fixes it
 itself, which is the point at which the fix here should go:
 
-- `packages/server/src/services/mount.ts` - a file mount's `filePath` is a free-form string, and
-  the write, the `rm -rf` that clears a directory in its place and the delete all run as root on
-  the target host. A path resolving outside the mount's own directory is rejected, so `../code`
-  cannot delete a service's cloned sources.
 - `packages/server/src/utils/dns/route53.ts` - a CNAME is replaced rather than merged into the
   existing record set. Route53 rejects a CNAME set holding more than one value, so merging made
   every repoint of an existing CNAME fail.
@@ -267,23 +272,157 @@ itself, which is the point at which the fix here should go:
 - `apps/dokploy/scripts/reset-onboarding.ts` - refuses to run under `NODE_ENV=production` and
   deletes only within organizations the named user owns. It deleted every project and server of
   every organization they merely belonged to, unprompted.
-- `apps/dokploy/components/dashboard/onboarding/` - `isCloud` defaults to false while the query is
-  in flight, the wizard's lock lives in `sessionStorage` so an
-  abandoned run dies with the tab rather than following the browser's next user, the plan step is
-  loaded dynamically so `@stripe/stripe-js` stays out of a self-hosted bundle, and the server step
-  waits for validation to succeed before provisioning a host that already exists.
-- `apps/dokploy/components/dashboard/settings/servers/delete-server-modal.tsx` - the delete button
-  waits for the service list to arrive, rather than reading a loading or failed query as "no
-  services will be affected".
+- `apps/dokploy/components/dashboard/onboarding/onboarding-lock.ts` - the wizard's lock lives in
+  `sessionStorage`, so an abandoned run dies with the tab rather than following the browser's next
+  user.
+- `apps/dokploy/components/dashboard/onboarding/steps/server-step.tsx` - the server step waits for
+  validation to succeed before provisioning a host that already exists.
+- `apps/dokploy/pages/dashboard/home.tsx` - loads `CloudOnboarding` dynamically. Its plan screen
+  imports `@stripe/stripe-js`, which injects `https://js.stripe.com/v3` into the page on import, so a
+  static import would put that request on the home page of every self-hosted panel.
+- `apps/dokploy/components/dashboard/settings/servers/delete-server-modal.tsx` and
+  `server-services-list.tsx` - the delete button waits for the service list to arrive, rather than
+  reading a loading or failed query as "no services will be affected". `useServerServices` returns
+  the query's `isError` for that.
 - `apps/dokploy/components/dashboard/monitoring/paid/servers/network-chart.tsx` - an absent value
   formats as `0`. The guard tested `Number.isNaN`, which is false for `undefined`.
+
+Fixes taken ahead of upstream's release, from commits on `canary` or open pull requests. Drop each
+one when a tag carries it; the sync then applies cleanly over it or conflicts on identical text:
+
+- `packages/server/src/setup/traefik-setup.ts` - no empty `routers: {}` in `dokploy.yml`, and an
+  existing one is stripped at start (PR #6180). Traefik's file provider rejects the whole dynamic
+  directory over it, so every file-based route returned 404 on a panel without a panel domain.
+- `packages/server/src/utils/traefik/` - a failed remote read is an error, not an empty config
+  (canary 742bb2aa2, 8e5813756). The empty config was written back, wiping every middleware on the
+  server and every router of the application.
+- `packages/server/src/services/redirect.ts` - the redirect middleware write is awaited (canary
+  80e4c683d).
+- `packages/server/src/services/settings.ts`, `apps/dokploy/server/server.ts` - isolated compose
+  networks are reconnected when Swarm replaces the Traefik task (canary 18aabe0de, 8385da868).
+- `packages/server/src/utils/restore/web-server.ts` - registries are logged in again after a web
+  server restore (canary 291fae5d5, 3c3c68876). `utils/process/execAsync.ts` gains the timeout
+  options the logins use.
+- `packages/server/src/utils/builders/compose.ts` - the deploy log warns when compose service
+  names clash on `dokploy-network` (canary c2e2acd3b, f63c3ff1a).
+- `packages/server/src/utils/volume-backups/` - a missing volume fails the backup instead of
+  uploading an empty archive, and a failed run deletes only its own archive (canary ecade6ba6,
+  69f5dfae2).
+- `packages/server/src/services/application.ts`, `preview-deployment.ts`,
+  `utils/builders/preview.ts` - a preview removed during its build leaves no Swarm service behind
+  (canary 61afeb15f, f95c94b3c).
+- `packages/server/src/services/certificate-conflicts.ts`, `utils/traefik/acme.ts`,
+  `utils/traefik/domain.ts`, the `certificate`, `domain` and `settings` routers, and
+  `handle-domain.tsx`, `handle-certificate.tsx`, `web-domain.tsx`, `show-traefik-actions.tsx` and
+  `fix-certificate-conflicts.tsx` - detect and remove Let's Encrypt certificates in `acme.json` that shadow the
+  certificate a domain now uses (PR #6106). The PR's changes to upstream's source-available SSO
+  files are absent. Here the fix also finds Traefik when it runs as a Swarm service, where the PR's
+  container name filter never matches, so it restarts Traefik in both modes.
+- `apps/dokploy/components/ui/tabs.tsx` - the tab list keeps its overflow scrollbar (PR #6234).
+
+Fixes written here, for defects upstream has not fixed. Drop each when upstream fixes the cause:
+
+- `packages/server/src/services/registry.ts`, its compose callers and `utils/docker/compose.ts`
+  (which reads the images a compose file names) - a compose deploy logs in once to each registry
+  host of the organization. Upstream logs in to every registry, so the last login for a shared
+  host overwrote the others and pulls failed with `denied` (#6223, #6227). On a shared host the
+  registry whose `imagePrefix` fits the most `services.*.image` values wins, then the newest; the
+  deploy log names the choice. On a remote server, and on the panel host of an instance with one
+  organization, a host no image names still gets a login, the newest registry, because a `build:`
+  Dockerfile `FROM` or an `include:`/`extends:` file may pull from it. On the panel host of an
+  instance with more than one organization, every organization shares the host's Docker logins, so
+  a deploy logs in only to hosts its images name and the deploy log warns that a `FROM` or include
+  file on another of the organization's registry hosts may lack a login. A login on a remote
+  server runs under `timeout`, 30 s as on the panel host.
+- `packages/server/src/utils/providers/git.ts`, and its callers in `gitea.ts`, `github.ts` and
+  `gitlab.ts` - git authenticates through a credential helper that reads the token from
+  `DOKPLOY_GIT_TOKEN`. An `Authorization` extra header collided with git-lfs's own and failed every
+  Gitea LFS download (#6228). Upstream's PR #6230 passes the token in the arguments of git and of
+  every helper shell git starts. Here it stays out of both; it is still in the deploy script that
+  `execAsync` hands to `sh -c`, as it was before.
+- `packages/server/src/setup/traefik-setup.ts`, `setup/server-setup.ts` - Traefik's standalone
+  container, its Swarm service and a remote server's container log through json-file capped at 3
+  files of 50 MB (#6208). This overrides a host's default log driver.
+- `packages/server/src/services/admin.ts`, `account-deletion.ts`, `db/schema/backups.ts` and
+  migration `0213_backup_user_set_null` - removing a user hands their git providers to each
+  organization's owner, and a backup's `userId` becomes null. The cascade deleted the providers
+  every application deployed from, and the foreign key blocked removing anyone who made a backup.
+- `packages/server/src/utils/docker/utils.ts`, the monitoring disk chart and
+  `routers/docker-disk-usage.ts` - `docker system df` runs once per server at a time, its result is
+  cached 5 minutes, and it times out after 60 s (#6205). It ran on every visit to the monitoring
+  page. The Docker disk usage page reads past the cache, because it re-reads after a prune.
+- `packages/server/src/monitoring/utils.ts` - one `OSUtils` instance, with its cache off, instead
+  of a new one per tick that leaked a timer each time (#6207).
+- `apps/dokploy/server/api/routers/organization.ts` - a user may delete an organization they own
+  while they belong to another (#6225).
+- `apps/dokploy/server/api/routers/destination.ts`, the destination pickers in
+  `database/backups/` and `application/volume-backups/`, and `settings/destination/`, which
+  refreshes them after an edit - `destination.listForBackup` gives the destinations' id, name, provider and encryption flag, and no credentials, to any role
+  holding `destination:read` or a create or restore permission on backups or volume backups
+  (#6190). `withAnyResourcePermission` in `trpc.ts` expresses that. A role missing a listed
+  resource gets `UNAUTHORIZED` when no other listed resource grants an action. Upstream's PR
+  #6213 returns the S3 keys instead.
+- `apps/dokploy/server/api/routers/user.ts` - `createUserWithCredentials` applies the same admin
+  role limit as `inviteMember`, so `member:create` cannot mint an admin.
+- `apps/dokploy/server/api/routers/transfer.ts` - `transfer.start` honours `remoteServersOnly`.
+- `packages/server/src/utils/traefik/middleware.ts`, `security.ts` and `forward-auth.ts` - a remote
+  server without `middlewares.yml` gets no write when a path middleware is removed, and the security and redirect writers create the
+  `http.middlewares` section when it is missing. Otherwise an app router referenced a middleware
+  the file no longer defined, and Traefik dropped the router.
+- `packages/server/src/utils/docker/utils.ts` - a read that skips the disk usage cache queues its
+  own scan behind a running one instead of joining it, so a re-read after a prune is current.
+- `apps/dokploy/server/api/routers/registry.ts` - `create` and `update` check that the server
+  belongs to the caller's organization before logging in on it over SSH. `testRegistry` and
+  `testRegistryById` treat the form's `none` as the panel host, which a self-hosted panel allows
+  and Dokploy Cloud refuses.
+- `apps/dokploy/server/api/routers/settings.ts` - every mutation that acts on the panel host
+  requires the instance owner: the host's Traefik, its configuration files, environment, ports and
+  dashboard, the panel's domain, IP, SSH key, version and restart, Docker cleanup and its schedule,
+  GPU setup, the deployment queue, monitoring files, request logging, log cleanup, the build
+  concurrency and `remoteServersOnly`. The host runs every organization's services and routes
+  their domains, so an organization admin could otherwise rewrite another organization's routers
+  or prune its volumes. With a `serverId`, the same procedures act on that organization's own
+  server and keep their organization-level checks. `togglePanelPort` also needs a recent
+  verification, as upstream's other lock-out-prone mutations do. `updateDockerCleanup` checks that
+  a server belongs to the caller's organization before it saves the setting; upstream saves first.
+- `apps/dokploy/server/api/routers/sensitive-action.ts` - on a self-hosted panel, re-verification
+  offers the Google or GitHub providers a user has linked and the panel has configured. Upstream
+  offers none outside cloud, which left Google-only users no way to re-verify.
+- `apps/dokploy/server/api/routers/proprietary/sso.ts`, `packages/server/src/lib/auth.ts`,
+  `lib/social-auth-providers.ts`, this fork's `lib/sso-email-domain.ts`, the login page
+  `apps/dokploy/pages/index.tsx` and `components/proprietary/sso/sso-settings.tsx` - the sign-in
+  rules in "Panel sign-in" below. An SSO provider links accounts by email, so an organization
+  admin's identity provider could assert the instance owner's address and sign in as them.
+  better-auth's `/sso/update-provider` and `/sso/delete-provider` are disabled.
+- `packages/server/src/services/user.ts` and migration `0215_grandfather_verified_emails` - on a
+  self-hosted panel, an email changed through `user.update` or set by an admin through
+  `createUserWithCredentials` is unverified, so it cannot capture a later Google or SSO sign-in for
+  that address. The migration marks every account that exists at upgrade as verified.
+- `apps/dokploy/server/api/routers/user.ts` (`markEmailVerified`) and
+  `components/dashboard/settings/users/show-users.tsx` - the instance owner marks a member's email
+  verified from the users list, after a recent sign-in verification, and the action is audited. The
+  list shows each user's verified state. A self-hosted panel sends no verification mail, so without
+  this an unverified user could never have Google or SSO linked.
+- `apps/dokploy/server/api/routers/settings.ts`, `services/ownership-transfer.ts`, migration
+  `0214_disable_enforce_sso_without_provider`, `user.update` in `routers/user.ts` and the
+  `/unlink-account` hook in `lib/auth.ts` - only the
+  instance owner can turn Enforce SSO on or off, and turning it on needs an OIDC provider that
+  covers the owner's own email and that the owner has already signed in through (an `account` row
+  for that provider). The migration turns enforcement off where no such provider exists. While
+  enforcement is on, the owner cannot change their email to one no such provider covers, or
+  unlink the account that keeps them covered. An
+  ownership transfer hands the old owner's SSO providers to the new owner, and turns enforcement
+  off when none covers the new owner under the same rule. Upstream's server refuses password,
+  social and passkey sign-in under Enforce SSO, so such a panel would let nobody in, and only the
+  owner could turn it off.
 
 Take upstream's changes to any of these deliberately rather than by default.
 
 The two lists above are the whole set. `git diff HEAD <NEW> -- . ':(exclude)*/proprietary/*' --name-only`
 after a sync prints these files, together with the ones this fork adds rather than edits: the
-replacement modules named above, `UPSTREAM.md`, `NOTICE`, its migration under
-`apps/dokploy/drizzle/`, and its own tests under `apps/dokploy/__test__/`. Anything else it names is
+replacement modules named above, `UPSTREAM.md`, `NOTICE`, its migrations under
+`apps/dokploy/drizzle/`, `services/panel-build.ts`, `services/social-auth.ts`, and its own tests
+under `apps/dokploy/__test__/`. Anything else it names is
 a hunk the sync dropped or an undocumented divergence, and one of the two has to be fixed before the
 sync is done.
 
@@ -321,9 +460,67 @@ the same panel form is a matter of rendering one.
 The OAuth redirect URI is `https://<panel-domain>/api/auth/callback/google`. A button appears only
 when its provider has an OAuth client from either source.
 
-A Google identity links to an existing account with the same email address. Creating a new account
-through Google is still subject to the panel's own rule that, once an owner exists, only an invited
-user may register.
+A Google, GitHub or SSO identity links to an existing account with the same email address only
+when both sides verified it: the provider reports the address verified, and the account's own
+email is verified. Otherwise the login page reports that the account exists but cannot be linked,
+and no second account is created.
+
+A self-hosted panel has no email verification flow: better-auth's `/verify-email` is disabled and
+verification mail is sent only on cloud. An account's email counts as verified when:
+
+- it is the first owner's own sign-up;
+- the account existed when migration `0215_grandfather_verified_emails` ran. Those accounts predate
+  the rule; as far as is known, none of them pre-claimed another person's address;
+- a provider created the account with an address it reported verified.
+
+An email changed under **Profile**, one an admin set through "create user with credentials", and an
+invited user's email-and-password sign-up stay unverified, because nothing proves the address
+reaches that person. Such a user signs in with their password; a Google or SSO identity does not
+link to that account until the instance owner marks the address verified from **Settings ->
+Users** ("Mark email verified").
+
+Creating a new account through Google or GitHub is refused once an owner exists. The invitation
+check reads the `x-dokploy-token` header, which the invitation page sends with its email sign-up
+and an OAuth redirect never carries. An invited user signs up through the invitation link with a
+password.
+
+Only the instance owner can register or remove an OIDC provider, or replace or remove the Google
+OAuth client, under **Settings -> SSO**, and only the owner sees the provider list. A
+provider signs in, links or creates only accounts whose email domain equals the domain it was
+registered with. The match is exact and case-insensitive: a provider for `example.com` does not
+cover `dev@eng.example.com`.
+
+Sign-in refuses a provider whose registrant (`sso_provider.user_id`) is not the instance owner,
+and tells the user to ask the owner to register it again. Organization admins could register
+providers before this rule, and those rows stay in place. The panel logs each refused provider id
+the first time it is used, and the provider list flags it so the owner can remove it. An ownership
+transfer hands the old owner's providers to the new owner.
+
+A new SSO user joins the provider's organization through the panel's own `user.create.after`
+hook. `@better-auth/sso`'s own organization provisioning is disabled: it joined any user whose
+email suffix matched a provider's domain to that provider's organization after every sign-in,
+Google included, without checking the address. An existing user who first signs in through SSO
+therefore keeps only the organizations they already belong to; an admin invites them to the
+provider's organization.
+
+Enforce SSO applies to every organization, so only the instance owner can turn it on or off. It
+can be turned on only while an OIDC provider the owner registered covers the owner's own email
+domain and the owner has signed in through it once, so their account is linked to it. A provider
+that sends no `email_verified`, or an owner whose email is unverified, cannot link at sign-in, so
+a provider the owner never used proves nothing. While enforcement is on, that provider cannot be
+removed unless another linked one covers the owner. The owner cannot unlink that account, and
+cannot change their email to an address no linked provider covers.
+
+If the provider stops signing the owner in under Enforce SSO, for example after its client secret
+expires, nothing in the panel can turn enforcement off. Run this on the panel host:
+
+```sh
+docker exec "$(docker ps -qf name=dokploy-postgres)" \
+  psql -U dokploy -d dokploy -c 'UPDATE "webServerSettings" SET "enforceSSO" = false;'
+```
+
+The instance owner marks a member's email verified under **Settings -> Users**. The panel checks
+that the address is still the one the owner saw, so a member cannot swap it in between.
 
 ## Relationship to upstream
 

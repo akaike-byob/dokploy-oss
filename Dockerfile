@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1
-FROM node:24.4.0-slim AS base
+FROM node:24.22.1-bookworm-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable
-RUN corepack prepare pnpm@10.22.0 --activate
+RUN corepack prepare pnpm@10.34.9 --activate
 
 # corepack unpacks pnpm's bundled node-gyp without the executable bit, and the Makefile node-gyp
 # generates runs gyp_main.py as a program. Only arm64 reaches that path: node-pty ships an x64
@@ -82,7 +82,7 @@ ARG RAILPACK_VERSION=0.15.4
 RUN curl -sSL https://railpack.com/install.sh | bash
 
 # Install buildpacks
-COPY --from=buildpacksio/pack:0.39.1 /usr/local/bin/pack /usr/local/bin/pack
+COPY --from=buildpacksio/pack:0.40.11 /usr/local/bin/pack /usr/local/bin/pack
 
 # Copy only the necessary files
 COPY --from=build /prod/dokploy/.next ./.next

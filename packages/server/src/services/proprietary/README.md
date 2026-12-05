@@ -19,5 +19,9 @@ Contract implemented here:
 | `createAuditLog`        | real insert into the Apache-side `audit_log` table         |
 | `getOrganizationOwnerId`| real lookup on the Apache-side `organization` table        |
 | `resolveOrganizationDefaultRole` | real lookup of `organization.default_role`, falling back to `member` unless it names `admin` or a row in `organizationRole` |
+| `getForwardAuthSettings` | always undefined; application forward auth is not implemented |
+| `assertPreviewMatchesAuthSettings` | the checks `__test__/traefik/forward-auth.test.ts` specifies; unreachable while the settings are undefined |
+| `getPublicWhitelabelingConfig` | always null, so the document head keeps the stock branding |
+| `createAuditLog` `requestId` | stored inside `metadata`, since `audit_log` has no column for it |
 
 If an upstream sync adds a new import from a `proprietary` path, add the symbol here.

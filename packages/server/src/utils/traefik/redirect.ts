@@ -70,12 +70,14 @@ export const createRedirectMiddleware = async (
 		},
 	};
 
-	if (config?.http) {
-		config.http.middlewares = {
-			...config.http.middlewares,
-			...newMiddleware,
-		};
-	}
+	// The app router always references the middleware, so it must exist even
+	// when middlewares.yml has no http section yet.
+	config = config || {};
+	config.http = config.http || {};
+	config.http.middlewares = {
+		...config.http.middlewares,
+		...newMiddleware,
+	};
 
 	let appConfig: FileConfig;
 

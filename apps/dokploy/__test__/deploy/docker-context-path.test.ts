@@ -5,9 +5,8 @@ import { describe, expect, it } from "vitest";
 
 // An empty dockerContextPath means the Dockerfile's own directory. Every application configured
 // before the field existed holds an empty value, so moving what COPY resolves against breaks their
-// builds silently. Upstream changed this to the repository root in v0.30.5; UPSTREAM.md records
-// why this fork keeps the original meaning, and these tests fail if a sync takes upstream's
-// version back.
+// builds silently. Upstream's v0.30.5 briefly made it the repository root, so these tests guard
+// against that change coming back.
 
 const { APPLICATIONS_PATH } = paths();
 const codePath = `${APPLICATIONS_PATH}/app-name/code`;

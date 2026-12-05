@@ -18,6 +18,18 @@ interface CloneGitRepository {
 	outputPathOverride?: string;
 }
 
+// A credential helper, not an Authorization extraHeader: git-lfs sends the
+// extraHeader on top of the header Gitea copies into LFS download actions, and
+// proxies reject the duplicate with HTTP 400 (#6228). The token reaches the
+// helper through the environment, so it is never in the argv of git or of the
+// shell git starts for the helper. The empty helper drops any saved
+// credentials for this origin first, so the selected token is the one used.
+export const getTokenGitCommand = (cloneUrl: string, token: string) => {
+	const origin = new URL(cloneUrl).origin;
+	const helper = `!f() { test "$1" = get && printf 'username=oauth2\\npassword=%s\\n' "$DOKPLOY_GIT_TOKEN"; }; f`;
+	return `DOKPLOY_GIT_TOKEN=${quote([token])} git -c ${quote([`credential.${origin}.helper=`])} -c ${quote([`credential.${origin}.helper=${helper}`])}`;
+};
+
 export const cloneGitRepository = async ({
 	type = "application",
 	...entity

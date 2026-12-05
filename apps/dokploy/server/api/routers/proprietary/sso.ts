@@ -5,18 +5,26 @@ import {
 } from "@dokploy/server/db/schema";
 import { auth } from "@dokploy/server/lib/auth";
 import {
+	isInstanceOwnerCoveredBySSO,
+	isProviderRegisteredByOwner,
+	RESERVED_SSO_PROVIDER_IDS,
+} from "@dokploy/server/lib/sso-email-domain";
+import {
 	isSocialProviderConfigured,
 	removeSocialAuthCredentials,
 	saveSocialAuthCredentials,
 	socialAuthClientId,
 } from "@dokploy/server/services/social-auth";
+import { getWebServerSettings } from "@dokploy/server/services/web-server-settings";
 import { TRPCError } from "@trpc/server";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import {
 	createTRPCRouter,
+	instanceOwnerProcedure,
 	protectedProcedure,
 	publicProcedure,
+	requireSensitiveVerification,
 } from "../../trpc";
 
 const oidcProviderInput = z.object({
@@ -26,7 +34,10 @@ const oidcProviderInput = z.object({
 		.regex(
 			/^[a-z0-9-]+$/,
 			"Use lowercase letters, numbers and hyphens: it appears in the callback URL",
-		),
+		)
+		.refine((providerId) => !RESERVED_SSO_PROVIDER_IDS.includes(providerId), {
+			message: `${RESERVED_SSO_PROVIDER_IDS.join(", ")} are reserved for built-in sign-in`,
+		}),
 	issuer: z.string().url(),
 	domain: z
 		.string()
@@ -38,14 +49,15 @@ const oidcProviderInput = z.object({
 	scopes: z.array(z.string()).optional(),
 });
 
-const requireAdmin = (role: string) => {
-	if (role !== "owner" && role !== "admin") {
+const signInAdminProcedure = protectedProcedure.use(({ ctx, next }) => {
+	if (ctx.user.role !== "owner" && ctx.user.role !== "admin") {
 		throw new TRPCError({
 			code: "FORBIDDEN",
 			message: "Only an owner or admin can manage sign-in providers",
 		});
 	}
-};
+	return next();
+});
 
 export const ssoRouter = createTRPCRouter({
 	/** Whether the login page should offer the SSO route at all. */
@@ -69,24 +81,34 @@ export const ssoRouter = createTRPCRouter({
 		}),
 	),
 
-	all: protectedProcedure.query(({ ctx }) =>
-		db.query.ssoProvider.findMany({
-			where: eq(ssoProvider.organizationId, ctx.session.activeOrganizationId),
+	/**
+	 * Every provider on the instance, for the owner who manages them. Rows an organization admin
+	 * registered are listed too, flagged, so the owner can remove them: sign-in refuses them.
+	 */
+	all: instanceOwnerProcedure.query(async ({ ctx }) => {
+		const providers = await db.query.ssoProvider.findMany({
 			columns: {
 				id: true,
 				providerId: true,
 				issuer: true,
 				domain: true,
+				userId: true,
 				createdAt: true,
 			},
-		}),
-	),
+			orderBy: ssoProvider.createdAt,
+		});
+		return providers.map(({ userId, ...provider }) => ({
+			...provider,
+			isRegisteredByOwner: isProviderRegisteredByOwner({ userId }, ctx.user.id),
+		}));
+	}),
 
-	create: protectedProcedure
+	// Every SSO provider is trusted to link accounts by email, so registering one is an
+	// instance-wide grant rather than an organization setting.
+	create: instanceOwnerProcedure
+		.use(requireSensitiveVerification)
 		.input(oidcProviderInput)
 		.mutation(async ({ ctx, input }) => {
-			requireAdmin(ctx.user.role);
-
 			try {
 				await auth.registerSSOProvider({
 					body: {
@@ -119,19 +141,31 @@ export const ssoRouter = createTRPCRouter({
 			return { providerId: input.providerId };
 		}),
 
-	remove: protectedProcedure
+	remove: instanceOwnerProcedure
+		.use(requireSensitiveVerification)
 		.input(z.object({ providerId: z.string().min(1) }))
-		.mutation(async ({ ctx, input }) => {
-			requireAdmin(ctx.user.role);
+		.mutation(async ({ input }) => {
+			const settings = await getWebServerSettings();
+			// Under Enforce SSO only the owner can turn it off, and only through an SSO sign-in. A
+			// panel already left without such a provider can still shed the others.
+			if (
+				settings?.enforceSSO &&
+				(await isInstanceOwnerCoveredBySSO()) &&
+				!(await isInstanceOwnerCoveredBySSO({
+					withoutProviderId: input.providerId,
+				}))
+			) {
+				throw new TRPCError({
+					code: "PRECONDITION_FAILED",
+					message:
+						"Turn off Enforce SSO before removing the provider you sign in with",
+				});
+			}
 
+			// Any organization's row: the owner is the only one who can register or remove one.
 			await db
 				.delete(ssoProvider)
-				.where(
-					and(
-						eq(ssoProvider.providerId, input.providerId),
-						eq(ssoProvider.organizationId, ctx.session.activeOrganizationId),
-					),
-				);
+				.where(eq(ssoProvider.providerId, input.providerId));
 
 			return { removed: input.providerId };
 		}),
@@ -153,22 +187,21 @@ export const ssoRouter = createTRPCRouter({
 	 * The OAuth client the panel authenticates Google sign-in with, and where it came from.
 	 * The client secret is never returned: it is write-only from here on.
 	 */
-	googleClient: protectedProcedure.query(({ ctx }) => {
-		requireAdmin(ctx.user.role);
-		return socialAuthClientId("google");
-	}),
+	googleClient: signInAdminProcedure.query(() => socialAuthClientId("google")),
 
-	saveGoogleClient: protectedProcedure
+	// The Google client serves every organization's sign-in, so replacing it is instance-wide.
+	saveGoogleClient: instanceOwnerProcedure
+		.use(requireSensitiveVerification)
 		.input(socialAuthCredentialsSchema.omit({ providerId: true }))
-		.mutation(async ({ ctx, input }) => {
-			requireAdmin(ctx.user.role);
+		.mutation(async ({ input }) => {
 			await saveSocialAuthCredentials({ providerId: "google", ...input });
 			return { providerId: "google" as const };
 		}),
 
-	removeGoogleClient: protectedProcedure.mutation(async ({ ctx }) => {
-		requireAdmin(ctx.user.role);
-		await removeSocialAuthCredentials("google");
-		return { providerId: "google" as const };
-	}),
+	removeGoogleClient: instanceOwnerProcedure
+		.use(requireSensitiveVerification)
+		.mutation(async () => {
+			await removeSocialAuthCredentials("google");
+			return { providerId: "google" as const };
+		}),
 });

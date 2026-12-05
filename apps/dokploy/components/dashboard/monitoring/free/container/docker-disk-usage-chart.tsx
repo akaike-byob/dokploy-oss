@@ -52,6 +52,8 @@ export const DockerDiskUsageChart = () => {
 	const { data, isLoading, refetch, isRefetching } =
 		api.settings.getDockerDiskUsage.useQuery(undefined, {
 			refetchOnWindowFocus: false,
+			// A batched request waits for its slowest query; the disk scan can take minutes.
+			trpc: { context: { skipBatch: true } },
 		});
 
 	const { chartData, totalBytes } = useMemo(() => {

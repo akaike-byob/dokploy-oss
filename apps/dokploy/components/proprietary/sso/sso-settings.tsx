@@ -22,12 +22,16 @@ const emptyProvider = {
 };
 
 /**
- * Registers OIDC providers for the active organization. Sign-in is routed by email domain,
- * so each provider owns the domain it is registered with.
+ * Registers OIDC providers for the instance. Sign-in is routed by email domain, so each provider
+ * owns the domain it is registered with. Only the instance owner manages them.
  */
 export const SSOSettings = () => {
 	const utils = api.useUtils();
-	const { data: providers, isLoading } = api.sso.all.useQuery();
+	const { data: user } = api.user.get.useQuery();
+	const isInstanceOwner = !!user?.isInstanceOwner;
+	const { data: providers, isLoading } = api.sso.all.useQuery(undefined, {
+		enabled: isInstanceOwner,
+	});
 	const { mutateAsync: create, isPending: isCreating } =
 		api.sso.create.useMutation();
 	const { mutateAsync: remove } = api.sso.remove.useMutation();
@@ -83,15 +87,32 @@ export const SSOSettings = () => {
 		}
 	};
 
+	const header = (
+		<CardHeader>
+			<CardTitle className="text-xl">Single Sign-On</CardTitle>
+			<CardDescription>
+				Sign in through an OIDC provider. Users are matched by the email domain
+				registered against each provider.
+			</CardDescription>
+		</CardHeader>
+	);
+
+	if (!isInstanceOwner) {
+		return (
+			<>
+				{header}
+				<CardContent>
+					<p className="text-sm text-muted-foreground">
+						Only the instance owner can manage SSO providers.
+					</p>
+				</CardContent>
+			</>
+		);
+	}
+
 	return (
 		<>
-			<CardHeader>
-				<CardTitle className="text-xl">Single Sign-On</CardTitle>
-				<CardDescription>
-					Sign in through an OIDC provider. Users are matched by the email
-					domain registered against each provider.
-				</CardDescription>
-			</CardHeader>
+			{header}
 			<CardContent className="flex flex-col gap-6">
 				{isLoading ? (
 					<p className="text-sm text-muted-foreground">Loading...</p>
@@ -109,6 +130,12 @@ export const SSOSettings = () => {
 									<span className="text-xs text-muted-foreground">
 										{provider.domain} - {provider.issuer}
 									</span>
+									{!provider.isRegisteredByOwner && (
+										<span className="text-xs text-destructive">
+											Registered by someone other than you, so sign-in refuses
+											it. Remove it and register it again to use it.
+										</span>
+									)}
 								</div>
 								<Button
 									variant="ghost"

@@ -86,26 +86,21 @@ export const loadMiddlewares = <T>() => {
 	return config;
 };
 
-export const loadRemoteMiddlewares = async (serverId: string) => {
+// Resolves to null when middlewares.yml is missing or empty; a failed read throws.
+const readRemoteMiddlewares = async (serverId: string) => {
 	const { DYNAMIC_TRAEFIK_PATH } = paths(true);
 	const configPath = join(DYNAMIC_TRAEFIK_PATH, "middlewares.yml");
-
-	try {
-		const { stdout, stderr } = await execAsyncRemote(
-			serverId,
-			`cat ${configPath}`,
-		);
-
-		if (stderr) {
-			console.error(`Error: ${stderr}`);
-			throw new Error(`File not found: ${configPath}`);
-		}
-		const config = parse(stdout) as FileConfig;
-		return config;
-	} catch (_) {
-		throw new Error(`File not found: ${configPath}`);
-	}
+	const { stdout } = await execAsyncRemote(
+		serverId,
+		`if [ -e ${configPath} ]; then cat ${configPath}; fi`,
+	);
+	return (parse(stdout) as FileConfig | null) || null;
 };
+
+export const loadRemoteMiddlewares = async (
+	serverId: string,
+): Promise<FileConfig> =>
+	(await readRemoteMiddlewares(serverId)) || { http: { middlewares: {} } };
 export const writeMiddleware = (config: FileConfig) => {
 	const { DYNAMIC_TRAEFIK_PATH } = paths();
 	const configPath = join(DYNAMIC_TRAEFIK_PATH, "middlewares.yml");
@@ -132,11 +127,7 @@ export const createPathMiddlewares = async (
 	let config: FileConfig;
 
 	if (app.serverId) {
-		try {
-			config = await loadRemoteMiddlewares(app.serverId);
-		} catch {
-			config = { http: { middlewares: {} } };
-		}
+		config = await loadRemoteMiddlewares(app.serverId);
 	} else {
 		try {
 			config = loadMiddlewares<FileConfig>();
@@ -185,11 +176,11 @@ export const removePathMiddlewares = async (
 	app: ApplicationNested,
 	uniqueConfigKey: number,
 ) => {
-	let config: FileConfig;
+	let config: FileConfig | null;
 
 	if (app.serverId) {
 		try {
-			config = await loadRemoteMiddlewares(app.serverId);
+			config = await readRemoteMiddlewares(app.serverId);
 		} catch {
 			return;
 		}
