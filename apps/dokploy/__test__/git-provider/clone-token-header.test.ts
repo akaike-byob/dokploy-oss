@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse } from "shell-quote";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@dokploy/server/services/github", () => ({
@@ -51,12 +56,33 @@ const { cloneGiteaRepository } = await import(
 	"@dokploy/server/utils/providers/gitea"
 );
 
-const basic = (token: string) =>
-	Buffer.from(`oauth2:${token}`).toString("base64");
-
 const base = { appName: "my-app", enableSubmodules: true, serverId: null };
 
-describe("clone commands keep the token out of the URL (#5618)", () => {
+// Runs the git invocation from a clone command with `credential fill`, which is
+// what git and git-lfs call before each authenticated request.
+const fillCredential = (command: string, origin: string) => {
+	const gitInvocation = command.slice(command.indexOf("DOKPLOY_GIT_TOKEN="));
+	const prefix = gitInvocation.slice(0, gitInvocation.indexOf(" clone "));
+	const { protocol, host } = new URL(origin);
+	const home = mkdtempSync(join(tmpdir(), "clone-token-home-"));
+	try {
+		return execFileSync("bash", ["-c", `${prefix} credential fill`], {
+			input: `protocol=${protocol.slice(0, -1)}\nhost=${host}\n\n`,
+			env: {
+				PATH: process.env.PATH,
+				HOME: home,
+				GIT_CONFIG_NOSYSTEM: "1",
+				GIT_TERMINAL_PROMPT: "0",
+				NODE_ENV: "test",
+			},
+			encoding: "utf8",
+		});
+	} finally {
+		rmSync(home, { recursive: true, force: true });
+	}
+};
+
+describe("clone commands keep the token out of the URL and argv (#5618, #6228)", () => {
 	it.each([
 		{
 			provider: "github",
@@ -102,15 +128,24 @@ describe("clone commands keep the token out of the URL (#5618)", () => {
 				}),
 		},
 	])(
-		"$provider sends the token as a host-scoped header",
+		"$provider authenticates through a credential helper, not a header",
 		async ({ token, origin, url, build }) => {
-			const command = (await build()).replace(/\\/g, "");
-
-			expect(command).not.toContain(`${token}@`);
-			expect(command).toContain(
-				`http.${origin}/.extraHeader=Authorization: Basic ${basic(token)}`,
+			const command = await build();
+			const words = parse(command).filter(
+				(word): word is string => typeof word === "string",
 			);
-			expect(command).toContain(`--recurse-submodules ${url} `);
+			const gitArgs = words.slice(words.indexOf("git"));
+
+			// git-lfs would send an extraHeader on top of the Authorization in
+			// Gitea's LFS download actions (#6228).
+			expect(command).not.toContain("extraHeader");
+			expect(command).not.toContain("Authorization");
+			expect(words).toContain(`DOKPLOY_GIT_TOKEN=${token}`);
+			expect(gitArgs.filter((arg) => arg.includes(token))).toEqual([]);
+			expect(gitArgs).toContain(url);
+			expect(fillCredential(command, origin)).toBe(
+				`protocol=${new URL(origin).protocol.slice(0, -1)}\nhost=${new URL(origin).host}\nusername=oauth2\npassword=${token}\n`,
+			);
 		},
 	);
 });

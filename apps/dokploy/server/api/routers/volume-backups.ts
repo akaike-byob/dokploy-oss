@@ -1,7 +1,7 @@
 import {
+	assertVolumeBelongsToService,
 	createVolumeBackup,
-	findApplicationById,
-	findComposeById,
+	findServiceOwningVolume,
 	findVolumeBackupById,
 	IS_CLOUD,
 	removeVolumeBackup,
@@ -26,7 +26,7 @@ import {
 	findDestinationByIdForOrganization,
 } from "@dokploy/server/services/destination";
 import { checkServicePermissionAndAccess } from "@dokploy/server/services/permission";
-import { findServerById } from "@dokploy/server/services/server";
+import { redactRcloneCredentials } from "@dokploy/server/utils/backups/redact";
 import {
 	execAsyncRemote,
 	execAsyncStream,
@@ -40,7 +40,12 @@ import { assertVolumeBackupLimit } from "@/server/api/utils/plan-limits";
 import { resolveVolumeBackupTarget } from "@/server/api/utils/volume-backup-target";
 import { assertBackupFileInServiceFolder } from "@/server/api/utils/web-server-backup-access";
 import { removeJob, schedule, updateJob } from "@/server/utils/backup";
-import { createTRPCRouter, protectedProcedure, withPermission } from "../trpc";
+import {
+	createTRPCRouter,
+	protectedProcedure,
+	requireSensitiveVerification,
+	withPermission,
+} from "../trpc";
 
 export const volumeBackupsRouter = createTRPCRouter({
 	list: protectedProcedure
@@ -94,6 +99,12 @@ export const volumeBackupsRouter = createTRPCRouter({
 			const { serviceType, serviceId } = resolveVolumeBackupTarget(input);
 			await checkServicePermissionAndAccess(ctx, serviceId, {
 				volumeBackup: ["create"],
+			});
+			await assertVolumeBelongsToService({
+				serviceType,
+				serviceId,
+				volumeName: input.volumeName,
+				serviceName: input.serviceName,
 			});
 			await findDestinationByIdForOrganization(
 				input.destinationId,
@@ -156,6 +167,7 @@ export const volumeBackupsRouter = createTRPCRouter({
 			return vb;
 		}),
 	delete: protectedProcedure
+		.use(requireSensitiveVerification)
 		.input(
 			z.object({
 				volumeBackupId: z.string().min(1),
@@ -198,9 +210,37 @@ export const volumeBackupsRouter = createTRPCRouter({
 				existingVb.redisId ||
 				existingVb.libsqlId ||
 				existingVb.composeId;
-			if (serviceId) {
-				await checkServicePermissionAndAccess(ctx, serviceId, {
-					volumeBackup: ["update"],
+			const serviceTypes = [
+				"application",
+				"postgres",
+				"mysql",
+				"mariadb",
+				"mongo",
+				"redis",
+				"libsql",
+				"compose",
+			] as const;
+			const serviceType = serviceTypes.find((type) => existingVb[`${type}Id`]);
+			if (!serviceType || !serviceId) {
+				throw new TRPCError({
+					code: "BAD_REQUEST",
+					message: "Volume backup is not attached to a service",
+				});
+			}
+			await checkServicePermissionAndAccess(ctx, serviceId, {
+				volumeBackup: ["update"],
+			});
+			const volumeName = input.volumeName ?? existingVb.volumeName;
+			const serviceName = input.serviceName ?? existingVb.serviceName;
+			if (
+				volumeName !== existingVb.volumeName ||
+				serviceName !== existingVb.serviceName
+			) {
+				await assertVolumeBelongsToService({
+					serviceType,
+					serviceId,
+					volumeName,
+					serviceName,
 				});
 			}
 			await findDestinationByIdForOrganization(
@@ -281,6 +321,7 @@ export const volumeBackupsRouter = createTRPCRouter({
 			}
 		}),
 	restoreVolumeBackupWithLogs: withPermission("volumeBackup", "restore")
+		.use(requireSensitiveVerification)
 		.meta({
 			openapi: {
 				enabled: false,
@@ -294,7 +335,14 @@ export const volumeBackupsRouter = createTRPCRouter({
 				backupFileName: z
 					.string()
 					.min(1)
-					.regex(BUCKET_PATH_REGEX, BUCKET_PATH_MESSAGE),
+					.regex(BUCKET_PATH_REGEX, BUCKET_PATH_MESSAGE)
+					.refine(
+						(name) =>
+							!name.startsWith("/") &&
+							!name.split("/").includes("..") &&
+							!/[\0\r\n]/.test(name),
+						"Invalid backup file name",
+					),
 				destinationId: z.string().min(1),
 				volumeName: z
 					.string()
@@ -309,21 +357,6 @@ export const volumeBackupsRouter = createTRPCRouter({
 			await checkServicePermissionAndAccess(ctx, input.id, {
 				volumeBackup: ["restore"],
 			});
-			const service =
-				input.serviceType === "application"
-					? await findApplicationById(input.id)
-					: await findComposeById(input.id);
-			assertBackupFileInServiceFolder(
-				ctx,
-				service.appName,
-				input.backupFileName,
-			);
-			if ((service.serverId ?? "") !== (input.serverId ?? "")) {
-				throw new TRPCError({
-					code: "BAD_REQUEST",
-					message: "This service does not run on that server.",
-				});
-			}
 			const destination = await findDestinationById(input.destinationId);
 			if (destination.organizationId !== ctx.session.activeOrganizationId) {
 				throw new TRPCError({
@@ -331,15 +364,27 @@ export const volumeBackupsRouter = createTRPCRouter({
 					message: "You don't have access to this destination.",
 				});
 			}
-			if (input.serverId) {
-				const targetServer = await findServerById(input.serverId);
-				if (targetServer.organizationId !== ctx.session.activeOrganizationId) {
-					throw new TRPCError({
-						code: "UNAUTHORIZED",
-						message: "You don't have access to this server.",
-					});
-				}
-			}
+			const service = await findServiceOwningVolume(
+				input.id,
+				input.serviceType,
+				input.volumeName,
+			);
+			const ownBackups = await db.query.volumeBackups.findMany({
+				where: eq(
+					input.serviceType === "application"
+						? volumeBackups.applicationId
+						: volumeBackups.composeId,
+					input.id,
+				),
+				columns: { prefix: true },
+			});
+			assertBackupFileInServiceFolder(
+				ctx,
+				service.appName,
+				input.backupFileName,
+				ownBackups.map((backup) => backup.prefix),
+			);
+			const serverId = service.serverId ?? undefined;
 			return observable<string>((emit) => {
 				const runRestore = async () => {
 					try {
@@ -355,7 +400,7 @@ export const volumeBackupsRouter = createTRPCRouter({
 							input.destinationId,
 							input.volumeName,
 							input.backupFileName,
-							input.serverId || "",
+							serverId || "",
 							input.serviceType,
 						);
 
@@ -364,9 +409,9 @@ export const volumeBackupsRouter = createTRPCRouter({
 						emit.next(""); // Empty line
 
 						// Execute the restore command with real-time output
-						if (input.serverId) {
-							emit.next(`🌐 Executing on remote server: ${input.serverId}`);
-							await execAsyncRemote(input.serverId, restoreCommand, (data) => {
+						if (serverId) {
+							emit.next(`🌐 Executing on remote server: ${serverId}`);
+							await execAsyncRemote(serverId, restoreCommand, (data) => {
 								emit.next(data);
 							});
 						} else {
@@ -381,9 +426,12 @@ export const volumeBackupsRouter = createTRPCRouter({
 						emit.next(
 							"🎉 All containers/services have been restarted with the restored volume.",
 						);
-					} catch {
+					} catch (error) {
 						emit.next("");
 						emit.next("❌ Volume restore failed!");
+						if (error instanceof Error) {
+							emit.next(redactRcloneCredentials(error.message));
+						}
 					} finally {
 						emit.complete();
 					}

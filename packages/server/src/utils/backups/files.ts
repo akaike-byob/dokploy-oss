@@ -1,4 +1,5 @@
 import { IS_CLOUD } from "@dokploy/server/constants";
+import { isInstanceOwner } from "@dokploy/server/services/admin";
 import {
 	type BackupSchedule,
 	findBackupById,
@@ -14,7 +15,11 @@ import { TRPCError } from "@trpc/server";
 import { quote } from "shell-quote";
 import { ExecError, execAsync, execAsyncRemote } from "../process/execAsync";
 import { redactRcloneCredentials } from "./redact";
-import { getBackupFolder, getS3Credentials } from "./utils";
+import {
+	getBackupFilesInclude,
+	getBackupFolder,
+	getS3Credentials,
+} from "./utils";
 
 export interface RcloneFile {
 	Path: string;
@@ -29,7 +34,7 @@ export interface RcloneFile {
 	};
 }
 
-const BACKUP_FILE_NAME = /^[^/.][^/]*\.(sql\.gz|bson\.gz|zip)$/;
+const BACKUP_FILE_NAME = /^[^/.][^/]*\.(sql\.gz|bson\.gz|zip)(\.bin)?$/;
 
 export const getBackupServerId = (backup: BackupSchedule) =>
 	backup.postgres?.serverId ??
@@ -72,6 +77,13 @@ export const resolveBackupAccess = async (
 			throw new TRPCError({
 				code: "UNAUTHORIZED",
 				message: "You don't have access to this backup.",
+			});
+		}
+		// The panel dump holds every organization's sessions and secrets.
+		if (!IS_CLOUD && !(await isInstanceOwner(ctx.user.id))) {
+			throw new TRPCError({
+				code: "FORBIDDEN",
+				message: "Only the instance owner can manage web server backups",
 			});
 		}
 	}
@@ -117,9 +129,7 @@ export const listBackupFilesByBackupId = async (
 		ctx,
 		backupId,
 	);
-	const include =
-		backup.databaseType === "web-server" ? "*.zip" : "*.{sql.gz,bson.gz}";
-	const command = `rclone lsjson ${getS3Credentials(destination).join(" ")} --files-only --no-mimetype --use-server-modtime --include ${quote([include])} ${quote([path])}`;
+	const command = `rclone lsjson ${getS3Credentials(destination).join(" ")} --files-only --no-mimetype --use-server-modtime --include ${quote([getBackupFilesInclude(backup)])} ${quote([path])}`;
 
 	try {
 		const { stdout } = await runRclone(command, serverId);

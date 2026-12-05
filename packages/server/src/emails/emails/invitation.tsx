@@ -13,6 +13,7 @@ import {
 	Tailwind,
 	Text,
 } from "@react-email/components";
+import { panelLogoUrl } from "../../services/panel-build";
 import { emailTailwindConfig } from "../tailwind-config";
 
 interface InvitationEmailProps {
@@ -37,7 +38,7 @@ export const InvitationEmail = ({
 						{/* Header */}
 						<Section className="bg-[#09090b] rounded-t-xl px-[40px] py-[32px] text-center">
 							<Img
-								src="https://raw.githubusercontent.com/Dokploy/website/refs/heads/main/apps/docs/public/logo-dokploy-blackpng.png"
+								src={panelLogoUrl()}
 								width="190"
 								height="120"
 								alt="Dokploy"

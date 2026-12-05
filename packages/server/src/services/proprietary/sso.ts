@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db } from "../../db";
-import { account, member, organization, ssoProvider } from "../../db/schema";
+import { member, organization, ssoProvider } from "../../db/schema";
 import { getWebServerSettings } from "../web-server-settings";
 
 export const hasSsoProvider = async () => {
@@ -8,16 +8,6 @@ export const hasSsoProvider = async () => {
 		columns: { id: true },
 	});
 	return !!provider;
-};
-
-export const hasSsoSignIn = async (userId: string) => {
-	const ssoAccounts = await db
-		.select({ id: account.id })
-		.from(account)
-		.innerJoin(ssoProvider, eq(account.providerId, ssoProvider.providerId))
-		.where(eq(account.userId, userId))
-		.limit(1);
-	return ssoAccounts.length > 0;
 };
 
 /**

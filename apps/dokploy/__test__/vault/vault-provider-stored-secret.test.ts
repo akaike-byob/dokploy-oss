@@ -25,7 +25,7 @@ describe("reusing a stored vault secret", () => {
 				} as VaultProviderConfig,
 				hashicorp,
 			),
-		).toThrow("again");
+		).toThrow("re-entered");
 	});
 
 	it("refuses a masked AWS secret with a new region", () => {
@@ -45,7 +45,7 @@ describe("reusing a stored vault secret", () => {
 				} as VaultProviderConfig,
 				aws,
 			),
-		).toThrow("again");
+		).toThrow("re-entered");
 	});
 
 	it("refuses a masked Phase token with a new API URL", () => {
@@ -64,20 +64,32 @@ describe("reusing a stored vault secret", () => {
 				} as VaultProviderConfig,
 				phase,
 			),
-		).toThrow("again");
+		).toThrow("re-entered");
 	});
 
-	it("restores the stored secret when the destination stays", () => {
+	it("restores the stored secret when the connection settings stay", () => {
 		const merged = mergeVaultProviderConfig(
 			{
 				...hashicorp,
-				mount: "other",
 				token: VAULT_SECRET_MASK,
 			} as VaultProviderConfig,
 			hashicorp,
 		);
 
-		expect(merged).toMatchObject({ token: "stored-token", mount: "other" });
+		expect(merged).toMatchObject({ token: "stored-token", mount: "secret" });
+	});
+
+	it("refuses a masked secret with any other connection setting changed", () => {
+		expect(() =>
+			mergeVaultProviderConfig(
+				{
+					...hashicorp,
+					mount: "other",
+					token: VAULT_SECRET_MASK,
+				} as VaultProviderConfig,
+				hashicorp,
+			),
+		).toThrow("re-entered");
 	});
 
 	it("accepts a new URL that arrives with a new secret", () => {

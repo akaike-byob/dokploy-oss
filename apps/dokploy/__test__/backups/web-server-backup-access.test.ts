@@ -10,6 +10,12 @@ const mocks = vi.hoisted(() => ({
 	findDestinationRow: vi.fn(),
 	checkServicePermissionAndAccess: vi.fn(),
 	findPostgresById: vi.fn(),
+	isInstanceOwner: vi.fn(),
+	runWebServerBackup: vi.fn(),
+}));
+
+vi.mock("@dokploy/server/services/admin", () => ({
+	isInstanceOwner: mocks.isInstanceOwner,
 }));
 
 vi.mock("@dokploy/server/db", () => ({
@@ -28,12 +34,18 @@ vi.mock("@dokploy/server", () => ({
 	findPostgresById: mocks.findPostgresById,
 	updateBackupById: mocks.updateBackupById,
 	removeBackupById: mocks.removeBackupById,
+	runWebServerBackup: mocks.runWebServerBackup,
 	scheduleBackup: vi.fn(),
 	removeScheduleBackup: vi.fn(),
 }));
 
 vi.mock("@dokploy/server/lib/auth", () => ({
 	validateRequest: vi.fn(),
+}));
+
+vi.mock("@dokploy/server/services/sensitive-action", () => ({
+	isSensitiveActionAllowed: vi.fn(async () => true),
+	SENSITIVE_VERIFICATION_REQUIRED: "SENSITIVE_VERIFICATION_REQUIRED",
 }));
 
 vi.mock("@dokploy/server/utils/restore", () => ({
@@ -100,6 +112,89 @@ const webServerSchedule = {
 	enabled: false,
 	schedule: "0 0 * * *",
 };
+
+beforeEach(() => {
+	mocks.isInstanceOwner.mockResolvedValue(true);
+});
+
+describe("on a panel with several organizations, web-server backups belong to the instance owner", () => {
+	const instanceOwnerOnly = {
+		message: "Only the instance owner can manage web server backups",
+	};
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mocks.isInstanceOwner.mockResolvedValue(false);
+		mocks.findDestinationRow.mockResolvedValue({
+			destinationId: "dest-a",
+			organizationId: "org-a",
+		});
+		mocks.findBackupById.mockResolvedValue(webServerSchedule);
+	});
+
+	it.each(["owner", "admin"])(
+		"refuses another organization's %s creating, changing, running, reading or removing one",
+		async (role) => {
+			const caller = callerWithRole(role);
+			await expect(
+				caller.create({
+					schedule: "0 0 * * *",
+					prefix: "/",
+					database: "dokploy",
+					databaseType: "web-server",
+					destinationId: "dest-a",
+					enabled: false,
+				}),
+			).rejects.toMatchObject(instanceOwnerOnly);
+			await expect(
+				caller.update({
+					backupId: "backup-1",
+					schedule: "0 0 * * *",
+					enabled: false,
+					prefix: "/",
+					database: "dokploy",
+					keepLatestCount: 0,
+					serviceName: null,
+					metadata: {},
+					databaseType: "web-server",
+					destinationId: "dest-a",
+				}),
+			).rejects.toMatchObject(instanceOwnerOnly);
+			await expect(
+				caller.manualBackupWebServer({ backupId: "backup-1" }),
+			).rejects.toMatchObject({ code: "FORBIDDEN", ...instanceOwnerOnly });
+			await expect(caller.one({ backupId: "backup-1" })).rejects.toMatchObject({
+				code: "FORBIDDEN",
+				...instanceOwnerOnly,
+			});
+			await expect(
+				caller.remove({ backupId: "backup-1" }),
+			).rejects.toMatchObject(instanceOwnerOnly);
+
+			expect(mocks.createBackup).not.toHaveBeenCalled();
+			expect(mocks.updateBackupById).not.toHaveBeenCalled();
+			expect(mocks.runWebServerBackup).not.toHaveBeenCalled();
+			expect(mocks.removeBackupById).not.toHaveBeenCalled();
+			expect(mocks.isInstanceOwner).toHaveBeenCalledWith("user-1");
+		},
+	);
+
+	it.each(["owner", "admin"])(
+		"refuses another organization's %s restoring over the panel",
+		async (role) => {
+			const stream = await callerWithRole(role).restoreBackupWithLogs({
+				...webServerRestore,
+				databaseId: "user-1",
+			});
+
+			await expect(drain(stream)).rejects.toMatchObject({
+				code: "FORBIDDEN",
+				...instanceOwnerOnly,
+			});
+			expect(mocks.restoreWebServerBackup).not.toHaveBeenCalled();
+		},
+	);
+});
 
 describe("web-server backups belong to owners and admins", () => {
 	beforeEach(() => {
@@ -324,21 +419,55 @@ describe("restoring a dump into a service", () => {
 		},
 	);
 
-	it("reaches the route", async () => {
+	it("refuses another service's dump on the database restore route", async () => {
 		vi.clearAllMocks();
 		mocks.checkServicePermissionAndAccess.mockResolvedValue(undefined);
-		mocks.findPostgresById.mockResolvedValue({ appName: "my-postgres" });
+		mocks.findDestinationRow.mockResolvedValue({
+			destinationId: "dest-a",
+			organizationId: "org-a",
+		});
+		mocks.findPostgresById.mockResolvedValue({
+			appName: "my-postgres",
+			backups: [{ appName: "my-postgres-backup" }],
+		});
+
+		const logs: string[] = [];
+		for await (const log of (await callerWithRole(
+			"member",
+		).restoreBackupWithLogs({
+			...webServerRestore,
+			databaseId: "pg-1",
+			databaseType: "postgres",
+			backupFile: "another-team/dump.sql.gz",
+		})) as AsyncIterable<string>) {
+			logs.push(log);
+		}
+
+		expect(logs).toEqual([
+			"Error: Backup file does not belong to this service",
+		]);
+	});
+
+	it("refuses a compose restore that names web-server as its database type", async () => {
+		vi.clearAllMocks();
+		mocks.checkServicePermissionAndAccess.mockRejectedValue(
+			new TRPCError({ code: "UNAUTHORIZED" }),
+		);
 
 		await expect(
 			drain(
-				await callerWithRole("member").restoreBackupWithLogs({
+				await callerWithRole("admin").restoreBackupWithLogs({
 					...webServerRestore,
-					databaseId: "pg-1",
-					databaseType: "postgres",
-					backupFile: "another-team/dump.sql.gz",
+					backupType: "compose",
+					databaseId: "compose-of-another-organization",
 				}),
 			),
-		).rejects.toThrow("folder");
+		).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+		expect(mocks.checkServicePermissionAndAccess).toHaveBeenCalledWith(
+			expect.anything(),
+			"compose-of-another-organization",
+			{ backup: ["restore"] },
+		);
 	});
 });
 

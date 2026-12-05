@@ -1,5 +1,3 @@
-import path from "node:path";
-import { paths } from "@dokploy/server/constants";
 import {
 	createDeploymentVolumeBackup,
 	updateDeploymentStatus,
@@ -14,6 +12,7 @@ import {
 	execAsyncRemote,
 } from "@dokploy/server/utils/process/execAsync";
 import { scheduledJobs, scheduleJob } from "node-schedule";
+import { quote } from "shell-quote";
 import { getS3Credentials, normalizeS3Path } from "../backups/utils";
 import { sendVolumeBackupNotifications } from "../notifications/volume-backup";
 import {
@@ -21,7 +20,6 @@ import {
 	getVolumeServiceAppName,
 	getVolumeServiceServerId,
 } from "./backup";
-import { quote } from "shell-quote";
 
 // Helper functions to extract project info from volume backup
 const getProjectName = (
@@ -94,12 +92,10 @@ export const cleanupOldVolumeBackups = async (
 	try {
 		const rcloneFlags = getS3Credentials(destination);
 		const s3AppName = getVolumeServiceAppName(volumeBackup);
-		const backupFilesPath = quote([
-			`:s3:${destination.bucket}/${s3AppName}/${normalizeS3Path(prefix || "")}`,
-		]);
-		const listCommand = `rclone lsf ${rcloneFlags.join(" ")} --include \"${volumeName}-*.tar\" ${backupFilesPath}`;
+		const backupFilesPath = `:s3:${destination.bucket}/${normalizeS3Path(prefix || "")}${s3AppName}/`;
+		const listCommand = `rclone lsf ${rcloneFlags.join(" ")} --include "${volumeName}-*.{tar,tar.bin}" ${quote([backupFilesPath])}`;
 		const sortAndPick = `sort -r | tail -n +$((${keepLatestCount}+1)) | xargs -I{}`;
-		const deleteCommand = `rclone delete ${rcloneFlags.join(" ")} ${backupFilesPath}{}`;
+		const deleteCommand = `rclone delete ${rcloneFlags.join(" ")} ${quote([backupFilesPath])}{}`;
 		const fullCommand = `${listCommand} | ${sortAndPick} ${deleteCommand}`;
 
 		if (serverId) {
@@ -129,7 +125,7 @@ export const runVolumeBackup = async (volumeBackupId: string) => {
 	try {
 		const command = await backupVolume(volumeBackup);
 
-		const commandWithLog = `(${command}) >> ${deployment.logPath} 2>&1`;
+		const commandWithLog = `(${command}) >> ${quote([deployment.logPath])} 2>&1`;
 		if (serverId) {
 			await execAsyncRemote(serverId, commandWithLog);
 		} else {
@@ -164,18 +160,6 @@ export const runVolumeBackup = async (volumeBackupId: string) => {
 			);
 		}
 	} catch (error) {
-		const { VOLUME_BACKUPS_PATH } = paths(!!serverId);
-		const volumeBackupPath = path.join(
-			VOLUME_BACKUPS_PATH,
-			volumeBackup.appName,
-		);
-		// delete all the .tar files
-		const command = `rm -rf ${volumeBackupPath}/*.tar`;
-		if (serverId) {
-			await execAsyncRemote(serverId, command);
-		} else {
-			await execAsync(command);
-		}
 		await updateDeploymentStatus(deployment.deploymentId, "error");
 
 		// Send error notification

@@ -10,8 +10,10 @@ const journal: { entries: { idx: number; when: number; tag: string }[] } =
 		),
 	);
 
-const FORK_TAG = "0199_loud_carmella_unuscione";
+const FORK_TAG = "0212_loud_carmella_unuscione";
 const FORK_WHEN = 1787171678956;
+// Upstream v0.31.8 ends at 0211, and this fork's first migration follows it.
+const LAST_UPSTREAM_IDX = 211;
 
 // Drizzle runs an entry only when its `when` exceeds the newest stamp the panel holds, so a released
 // image's stamps can never be lowered. Each row is what that image's database holds after boot.
@@ -40,6 +42,12 @@ const releasedImages = [
 		hasFork: true,
 		newest: 1788300390648,
 	},
+	{
+		tag: "the v0.31.0 sync, 539387b16",
+		lastIdx: 198,
+		hasFork: true,
+		newest: 1792806870958,
+	},
 ];
 
 describe("migration journal", () => {
@@ -55,10 +63,10 @@ describe("migration journal", () => {
 		},
 	);
 
-	it("keeps this fork's migration last with its generated timestamp", () => {
-		const last = journal.entries.at(-1);
+	it("keeps this fork's migration after upstream's last, with its generated timestamp", () => {
+		const fork = journal.entries.find((entry) => entry.tag === FORK_TAG);
 
-		expect(last?.tag).toBe(FORK_TAG);
-		expect(last?.when).toBe(FORK_WHEN);
+		expect(fork?.idx).toBe(LAST_UPSTREAM_IDX + 1);
+		expect(fork?.when).toBe(FORK_WHEN);
 	});
 });

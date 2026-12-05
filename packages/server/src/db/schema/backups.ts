@@ -14,12 +14,6 @@ import { z } from "zod";
 import { generateAppName } from ".";
 import { compose } from "./compose";
 import { deployments } from "./deployment";
-import {
-	BUCKET_PATH_MESSAGE,
-	BUCKET_PATH_REGEX,
-	COMPOSE_SERVICE_NAME_MESSAGE,
-	COMPOSE_SERVICE_NAME_REGEX,
-} from "./utils";
 import { destinations } from "./destination";
 import { libsql } from "./libsql";
 import { mariadb } from "./mariadb";
@@ -27,6 +21,12 @@ import { mongo } from "./mongo";
 import { mysql } from "./mysql";
 import { postgres } from "./postgres";
 import { user } from "./user";
+import {
+	BUCKET_PATH_MESSAGE,
+	BUCKET_PATH_REGEX,
+	COMPOSE_SERVICE_NAME_MESSAGE,
+	COMPOSE_SERVICE_NAME_REGEX,
+} from "./utils";
 export const databaseType = pgEnum("databaseType", [
 	"postgres",
 	"mariadb",
@@ -87,7 +87,7 @@ export const backups = pgTable("backup", {
 	libsqlId: text("libsqlId").references((): AnyPgColumn => libsql.libsqlId, {
 		onDelete: "cascade",
 	}),
-	userId: text("userId").references(() => user.id),
+	userId: text("userId").references(() => user.id, { onDelete: "set null" }),
 	// Only for compose backups
 	metadata: jsonb("metadata").$type<
 		| {

@@ -13,6 +13,7 @@ interface AuditLogEntry {
 	resourceId?: string;
 	resourceName?: string;
 	metadata?: Record<string, unknown>;
+	requestId?: string;
 }
 
 /**
@@ -30,7 +31,15 @@ export const createAuditLog = async (entry: AuditLogEntry) => {
 			resourceType: entry.resourceType,
 			resourceId: entry.resourceId ?? null,
 			resourceName: entry.resourceName ?? null,
-			metadata: entry.metadata ? JSON.stringify(entry.metadata) : null,
+			// The table has no request id column, so the id travels in metadata, where it still
+			// joins a row to the audit stream event of the same request.
+			metadata:
+				entry.metadata || entry.requestId
+					? JSON.stringify({
+							...entry.metadata,
+							...(entry.requestId ? { requestId: entry.requestId } : {}),
+						})
+					: null,
 		});
 	} catch (error) {
 		console.error("Failed to write audit log entry", error);

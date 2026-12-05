@@ -1,12 +1,14 @@
 import { db } from "@dokploy/server/db";
 import {
+	gitProvider,
 	invitation,
 	member,
 	organization,
 	user,
+	webServerSettings,
 } from "@dokploy/server/db/schema";
 import { TRPCError } from "@trpc/server";
-import { eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { IS_CLOUD } from "../constants";
 import { getWebServerSettings } from "./web-server-settings";
 
@@ -47,9 +49,76 @@ export const isAdminPresent = async () => {
 	return true;
 };
 
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+export type InstanceOwnerLock = {
+	tx: Transaction;
+	settingsId: string;
+	instanceOwnerId: string | null;
+	pendingOwnerId: string | null;
+	pendingOwnerExpiresAt: Date | null;
+};
+
+const findFirstOwnerId = async (executor: Pick<typeof db, "select"> = db) => {
+	const [firstOwner] = await executor
+		.select({ userId: member.userId })
+		.from(member)
+		.innerJoin(user, eq(member.userId, user.id))
+		.where(eq(member.role, "owner"))
+		.orderBy(asc(user.createdAt2))
+		.limit(1);
+	return firstOwner?.userId ?? null;
+};
+
+export const getInstanceOwnerId = async () => {
+	const settings = await getWebServerSettings();
+	return settings?.instanceOwnerId ?? findFirstOwnerId();
+};
+
+// Transfers lock exclusively and writes that depend on the owner lock shared.
+export const withInstanceOwnerLock = async <T>(
+	strength: "update" | "share",
+	fn: (lock: InstanceOwnerLock) => Promise<T>,
+) => {
+	const settings = await getWebServerSettings();
+	if (!settings) {
+		throw new TRPCError({
+			code: "INTERNAL_SERVER_ERROR",
+			message: "Web server settings not found",
+		});
+	}
+
+	return db.transaction(async (tx) => {
+		const [locked] = await tx
+			.select({
+				instanceOwnerId: webServerSettings.instanceOwnerId,
+				pendingOwnerId: webServerSettings.pendingOwnerId,
+				pendingOwnerExpiresAt: webServerSettings.pendingOwnerExpiresAt,
+			})
+			.from(webServerSettings)
+			.where(eq(webServerSettings.id, settings.id))
+			.for(strength);
+
+		return fn({
+			tx,
+			settingsId: settings.id,
+			instanceOwnerId: locked?.instanceOwnerId ?? (await findFirstOwnerId(tx)),
+			pendingOwnerId: locked?.pendingOwnerId ?? null,
+			pendingOwnerExpiresAt: locked?.pendingOwnerExpiresAt ?? null,
+		});
+	});
+};
+
+export const isInstanceOwner = async (userId: string) => {
+	return (await getInstanceOwnerId()) === userId;
+};
+
 export const findOwner = async () => {
+	const instanceOwnerId = await getInstanceOwnerId();
 	const admin = await db.query.member.findFirst({
-		where: eq(member.role, "owner"),
+		where: instanceOwnerId
+			? eq(member.userId, instanceOwnerId)
+			: eq(member.role, "owner"),
 		with: {
 			user: true,
 		},
@@ -96,12 +165,45 @@ export const getUserByToken = async (token: string) => {
 	};
 };
 
+// git_provider.userId cascades on user delete, which would strip the source
+// from every application deploying through that provider.
+export const reassignGitProvidersToOrganizationOwners = async (
+	tx: Transaction,
+	userId: string,
+) => {
+	const providers = await tx.query.gitProvider.findMany({
+		where: eq(gitProvider.userId, userId),
+		columns: { organizationId: true },
+	});
+	const organizationIds = [...new Set(providers.map((p) => p.organizationId))];
+	for (const organizationId of organizationIds) {
+		const owner = await tx.query.member.findFirst({
+			where: and(
+				eq(member.organizationId, organizationId),
+				eq(member.role, "owner"),
+			),
+			columns: { userId: true },
+		});
+		if (!owner || owner.userId === userId) {
+			continue;
+		}
+		await tx
+			.update(gitProvider)
+			.set({ userId: owner.userId })
+			.where(
+				and(
+					eq(gitProvider.userId, userId),
+					eq(gitProvider.organizationId, organizationId),
+				),
+			);
+	}
+};
+
 export const removeUserById = async (userId: string) => {
-	await db
-		.delete(user)
-		.where(eq(user.id, userId))
-		.returning()
-		.then((res) => res[0]);
+	await db.transaction(async (tx) => {
+		await reassignGitProvidersToOrganizationOwners(tx, userId);
+		await tx.delete(user).where(eq(user.id, userId));
+	});
 };
 
 export const getDokployUrl = async () => {

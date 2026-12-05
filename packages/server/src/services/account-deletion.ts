@@ -2,12 +2,12 @@ import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import { db } from "@dokploy/server/db";
 import {
 	auditLog,
-	backups,
 	invitation,
 	organization,
 	user,
 	verification,
 } from "@dokploy/server/db/schema";
+import { reassignGitProvidersToOrganizationOwners } from "@dokploy/server/services/admin";
 import { removeVectorAgents } from "@dokploy/server/services/organization";
 import { TRPCError } from "@trpc/server";
 import { eq, inArray } from "drizzle-orm";
@@ -172,12 +172,7 @@ export const deleteUserAccountData = async (userId: string) => {
 
 		await tx.delete(invitation).where(eq(invitation.email, target.email));
 
-		// backups.userId has no ON DELETE clause, so a leftover reference would
-		// abort the user delete.
-		await tx
-			.update(backups)
-			.set({ userId: null })
-			.where(eq(backups.userId, userId));
+		await reassignGitProvidersToOrganizationOwners(tx, userId);
 
 		await tx.delete(user).where(eq(user.id, userId));
 

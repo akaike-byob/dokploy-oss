@@ -59,13 +59,11 @@ describe("a build path reaches the shell as one word", () => {
 });
 
 describe("removing a file mount", () => {
-	it("passes its path as one word", async () => {
-		mocks.execAsync.mockResolvedValue({ stdout: "", stderr: "" });
+	it("removes it without a shell", async () => {
+		mocks.execAsync.mockClear();
 
-		await removeFileOrDirectory("/etc/dokploy/files/a b;id");
+		await removeFileOrDirectory("/nonexistent/dokploy/files/a b;id");
 
-		expect(mocks.execAsync).toHaveBeenCalledWith(
-			"rm -rf '/etc/dokploy/files/a b;id'",
-		);
+		expect(mocks.execAsync).not.toHaveBeenCalled();
 	});
 });

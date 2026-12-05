@@ -28,6 +28,7 @@ import {
 	TableRow,
 } from "@/components/ui/table";
 import { authClient } from "@/lib/auth-client";
+import { withSensitiveVerification } from "@/lib/sensitive-action";
 import { api } from "@/utils/api";
 import { AddUserPermissions } from "./add-permissions";
 import { ChangeRole } from "./change-role";
@@ -36,7 +37,11 @@ export const ShowUsers = () => {
 	const { data: isCloud } = api.settings.isCloud.useQuery();
 	const { data, isPending, refetch } = api.user.all.useQuery();
 	const { mutateAsync, isPending: isRemoving } = api.user.remove.useMutation();
+	const { mutateAsync: markEmailVerified, isPending: isMarkingVerified } =
+		api.user.markEmailVerified.useMutation();
 	const { data: permissions } = api.user.getPermissions.useQuery();
+	const { data: currentUser } = api.user.get.useQuery();
+	const isInstanceOwner = !!currentUser?.isInstanceOwner;
 	const { data: hasValidLicense } =
 		api.licenseKey.haveValidLicenseKey.useQuery();
 
@@ -52,7 +57,7 @@ export const ShowUsers = () => {
 
 	return (
 		<div className="w-full">
-			<Card className="h-full bg-sidebar  p-2.5 rounded-xl  max-w-5xl mx-auto">
+			<Card className="h-full bg-sidebar  p-1.5 sm:p-2.5 rounded-xl  max-w-5xl mx-auto">
 				<div className="rounded-xl bg-background shadow-md ">
 					<CardHeader className="">
 						<CardTitle className="text-xl flex flex-row gap-2">
@@ -63,7 +68,7 @@ export const ShowUsers = () => {
 							Add your users to your Dokploy account.
 						</CardDescription>
 					</CardHeader>
-					<CardContent className="space-y-2 py-8 border-t">
+					<CardContent className="px-3 sm:px-6 space-y-2 py-8 border-t">
 						{isPending ? (
 							<div className="flex flex-row gap-2 items-center justify-center text-sm text-muted-foreground min-h-[25vh]">
 								<span>Loading...</span>
@@ -147,7 +152,14 @@ export const ShowUsers = () => {
 													const canDelete = canRemove && !isCloud;
 													const canUnlink = canRemove && !!isCloud;
 
+													// Without a verified email, SSO and Google sign-in cannot link to the account.
+													const canMarkEmailVerified =
+														isInstanceOwner &&
+														!isCloud &&
+														!member.user.emailVerified;
+
 													const hasAnyAction =
+														canMarkEmailVerified ||
 														canEditPermissions ||
 														canChangeRole ||
 														canDelete ||
@@ -162,6 +174,18 @@ export const ShowUsers = () => {
 																		(You)
 																	</span>
 																)}
+																<Badge
+																	variant={
+																		member.user.emailVerified
+																			? "outline"
+																			: "secondary"
+																	}
+																	className="ml-2"
+																>
+																	{member.user.emailVerified
+																		? "Verified"
+																		: "Unverified"}
+																</Badge>
 															</TableCell>
 															<TableCell className="text-center">
 																<Badge
@@ -223,6 +247,40 @@ export const ShowUsers = () => {
 																					currentRole={member.role}
 																					userEmail={member.user.email}
 																				/>
+																			)}
+
+																			{canMarkEmailVerified && (
+																				<DialogAction
+																					title="Mark email verified"
+																					type="default"
+																					description={`Only confirm if you know ${member.user.email} belongs to this user. A verified email lets SSO and Google sign-in link to this account.`}
+																					disabled={isMarkingVerified}
+																					onClick={async () => {
+																						await markEmailVerified({
+																							userId: member.user.id,
+																							expectedEmail: member.user.email,
+																						})
+																							.then(() => {
+																								toast.success(
+																									"Email marked as verified",
+																								);
+																								refetch();
+																							})
+																							.catch((err) => {
+																								toast.error(
+																									err?.message ||
+																										"Error marking the email verified",
+																								);
+																							});
+																					}}
+																				>
+																					<DropdownMenuItem
+																						className="w-full cursor-pointer"
+																						onSelect={(e) => e.preventDefault()}
+																					>
+																						Mark email verified
+																					</DropdownMenuItem>
+																				</DialogAction>
 																			)}
 
 																			{canEditPermissions && (
@@ -300,10 +358,14 @@ export const ShowUsers = () => {
 																						}
 
 																						const { error } =
-																							await authClient.organization.removeMember(
-																								{
-																									memberIdOrEmail: member.id,
-																								},
+																							await withSensitiveVerification(
+																								() =>
+																									authClient.organization.removeMember(
+																										{
+																											memberIdOrEmail:
+																												member.id,
+																										},
+																									),
 																							);
 
 																						if (!error) {
@@ -313,7 +375,8 @@ export const ShowUsers = () => {
 																							refetch();
 																						} else {
 																							toast.error(
-																								"Error unlinking user",
+																								error.message ||
+																									"Error unlinking user",
 																							);
 																						}
 																					}}

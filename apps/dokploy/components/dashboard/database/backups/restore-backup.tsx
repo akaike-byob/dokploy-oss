@@ -6,6 +6,7 @@ import {
 	ChevronsUpDown,
 	Copy,
 	DatabaseZap,
+	Lock,
 	RefreshCw,
 	RotateCcw,
 } from "lucide-react";
@@ -22,6 +23,7 @@ import {
 	CommandGroup,
 	CommandInput,
 	CommandItem,
+	CommandList,
 } from "@/components/ui/command";
 import {
 	Dialog,
@@ -46,7 +48,6 @@ import {
 	PopoverContent,
 	PopoverTrigger,
 } from "@/components/ui/popover";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
 	Select,
 	SelectContent,
@@ -207,7 +208,7 @@ export const RestoreBackup = ({
 	const [search, setSearch] = useState("");
 	const [debouncedSearchTerm, setDebouncedSearchTerm] = useState("");
 
-	const { data: destinations = [] } = api.destination.all.useQuery();
+	const { data: destinations = [] } = api.destination.listForBackup.useQuery();
 
 	const form = useForm({
 		defaultValues: {
@@ -254,6 +255,7 @@ export const RestoreBackup = ({
 	const [isDrawerOpen, setIsDrawerOpen] = useState(false);
 	const [filteredLogs, setFilteredLogs] = useState<LogLine[]>([]);
 	const [isDeploying, setIsDeploying] = useState(false);
+	const ensureVerified = api.sensitiveAction.ensureVerified.useMutation();
 
 	api.backup.restoreBackupWithLogs.useSubscription(
 		{
@@ -289,6 +291,12 @@ export const RestoreBackup = ({
 	const onSubmit = async (data: z.infer<typeof RestoreBackupSchema>) => {
 		if (backupType === "compose" && !data.databaseType) {
 			toast.error("Please select a database type");
+			return;
+		}
+		try {
+			await ensureVerified.mutateAsync();
+		} catch (error) {
+			toast.error(error instanceof Error ? error.message : "Restore cancelled");
 			return;
 		}
 		setIsDeploying(true);
@@ -370,7 +378,7 @@ export const RestoreBackup = ({
 													className="h-9"
 												/>
 												<CommandEmpty>No destinations found.</CommandEmpty>
-												<ScrollArea className="h-64">
+												<CommandList className="max-h-64">
 													<CommandGroup>
 														{destinations.map((destination) => (
 															<CommandItem
@@ -395,7 +403,7 @@ export const RestoreBackup = ({
 															</CommandItem>
 														))}
 													</CommandGroup>
-												</ScrollArea>
+												</CommandList>
 											</Command>
 										</PopoverContent>
 									</Popover>
@@ -467,7 +475,7 @@ export const RestoreBackup = ({
 														No backup files available
 													</div>
 												) : (
-													<ScrollArea className="h-64">
+													<CommandList className="max-h-64">
 														<CommandGroup className="w-full">
 															{files?.map((file) => (
 																<CommandItem
@@ -487,6 +495,9 @@ export const RestoreBackup = ({
 																	<div className="flex w-full flex-col gap-1">
 																		<div className="flex w-full items-start justify-between gap-2">
 																			<span className="min-w-0 flex-1 break-all font-medium">
+																				{file.Path.endsWith(".bin") && (
+																					<Lock className="mr-1.5 inline size-3.5 text-muted-foreground" />
+																				)}
 																				{file.Path}
 																			</span>
 
@@ -516,7 +527,7 @@ export const RestoreBackup = ({
 																</CommandItem>
 															))}
 														</CommandGroup>
-													</ScrollArea>
+													</CommandList>
 												)}
 											</Command>
 										</PopoverContent>

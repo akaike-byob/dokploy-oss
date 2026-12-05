@@ -3,8 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	getWebServerSettings: vi.fn(),
 	updateWebServerSettings: vi.fn(),
-	hasSsoProvider: vi.fn(),
-	hasSsoSignIn: vi.fn(),
 }));
 
 const noop = vi.fn();
@@ -17,8 +15,6 @@ vi.mock("@dokploy/server", () => ({
 	getDokployImageTag: () => "canary",
 	getUpdateData: noop,
 	getWebServerSettings: mocks.getWebServerSettings,
-	hasSsoProvider: mocks.hasSsoProvider,
-	hasSsoSignIn: mocks.hasSsoSignIn,
 	paths: () => ({
 		MAIN_TRAEFIK_PATH: "/tmp",
 		LOGS_PATH: "/tmp",
@@ -32,6 +28,11 @@ vi.mock("@dokploy/server", () => ({
 
 vi.mock("@dokploy/server/lib/auth", () => ({
 	validateRequest: vi.fn(),
+}));
+
+vi.mock("@dokploy/server/services/sensitive-action", () => ({
+	isSensitiveActionAllowed: vi.fn(async () => true),
+	SENSITIVE_VERIFICATION_REQUIRED: "SENSITIVE_VERIFICATION_REQUIRED",
 }));
 
 vi.mock("@/server/api/root", () => ({
@@ -77,71 +78,15 @@ describe("settings.getWebServerSettings", () => {
 	it("hides the panel's secrets from a member", async () => {
 		const settings = await callerWithRole("member").getWebServerSettings();
 
-		expect(settings?.sshPrivateKey).toBeNull();
+		expect(settings).not.toHaveProperty("sshPrivateKey");
 		expect(settings?.metricsConfig.server.token).toBe("");
 		expect(settings?.remoteServersOnly).toBe(true);
 	});
 
-	it("returns them to an admin", async () => {
+	it("returns the metrics token to an admin, and the SSH key to nobody", async () => {
 		const settings = await callerWithRole("admin").getWebServerSettings();
 
-		expect(settings?.sshPrivateKey).toBe(storedSettings.sshPrivateKey);
+		expect(settings).not.toHaveProperty("sshPrivateKey");
 		expect(settings?.metricsConfig.server.token).toBe("metrics-token");
 	});
-});
-
-describe("settings.updateEnforceSSO", () => {
-	beforeEach(() => {
-		vi.clearAllMocks();
-		mocks.hasSsoProvider.mockResolvedValue(true);
-		mocks.hasSsoSignIn.mockResolvedValue(true);
-	});
-
-	it("refuses to enforce SSO with no provider to sign in through", async () => {
-		mocks.hasSsoProvider.mockResolvedValue(false);
-
-		await expect(
-			callerWithRole("owner").updateEnforceSSO({ enforceSSO: true }),
-		).rejects.toMatchObject({ code: "BAD_REQUEST" });
-		expect(mocks.updateWebServerSettings).not.toHaveBeenCalled();
-	});
-
-	it("enforces SSO for an owner who signs in through a provider", async () => {
-		await callerWithRole("owner").updateEnforceSSO({ enforceSSO: true });
-
-		expect(mocks.hasSsoSignIn).toHaveBeenCalledWith("user-1");
-		expect(mocks.updateWebServerSettings).toHaveBeenCalledWith({
-			enforceSSO: true,
-		});
-	});
-
-	it("refuses an admin, because enforcement locks the owner out of password sign-in", async () => {
-		await expect(
-			callerWithRole("admin").updateEnforceSSO({ enforceSSO: true }),
-		).rejects.toMatchObject({ code: "FORBIDDEN" });
-		expect(mocks.updateWebServerSettings).not.toHaveBeenCalled();
-	});
-
-	it("refuses an owner with no SSO sign-in, who would lock themselves out", async () => {
-		mocks.hasSsoSignIn.mockResolvedValue(false);
-
-		await expect(
-			callerWithRole("owner").updateEnforceSSO({ enforceSSO: true }),
-		).rejects.toMatchObject({ code: "BAD_REQUEST" });
-		expect(mocks.updateWebServerSettings).not.toHaveBeenCalled();
-	});
-
-	it.each(["owner", "admin"])(
-		"lets an %s turn enforcement off, with or without a provider",
-		async (role) => {
-			mocks.hasSsoProvider.mockResolvedValue(false);
-			mocks.hasSsoSignIn.mockResolvedValue(false);
-
-			await callerWithRole(role).updateEnforceSSO({ enforceSSO: false });
-
-			expect(mocks.updateWebServerSettings).toHaveBeenCalledWith({
-				enforceSSO: false,
-			});
-		},
-	);
 });

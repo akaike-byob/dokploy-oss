@@ -134,7 +134,7 @@ describe("a stored prefix or service name reaches the shell as one word", () => 
 			mocks.execAsync.mock.calls[0]?.[0] as string,
 		);
 
-		expect(stdout).toContain(":s3:bucket/pg/my daily/older.sql.gz");
+		expect(stdout).toContain(":s3:bucket/my daily/pg/older.sql.gz");
 		expect(stdout).not.toContain("newer.sql.gz");
 	});
 

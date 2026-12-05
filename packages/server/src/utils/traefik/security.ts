@@ -36,21 +36,24 @@ export const createSecurityMiddleware = async (
 
 	const user = `${data.username}:${await bcrypt.hash(data.password, 10)}`;
 
-	if (config.http?.middlewares) {
-		const currentMiddleware = config.http.middlewares[middlewareName];
-		if (isBasicAuthMiddleware(currentMiddleware)) {
-			currentMiddleware.basicAuth.users = [
-				...(currentMiddleware.basicAuth.users || []),
-				user,
-			];
-		} else {
-			config.http.middlewares[middlewareName] = {
-				basicAuth: {
-					removeHeader: true,
-					users: [user],
-				},
-			};
-		}
+	// The app router always references the middleware, so it must exist even
+	// when middlewares.yml has no middlewares section yet.
+	config = config || {};
+	config.http = config.http || {};
+	config.http.middlewares = config.http.middlewares || {};
+	const currentMiddleware = config.http.middlewares[middlewareName];
+	if (isBasicAuthMiddleware(currentMiddleware)) {
+		currentMiddleware.basicAuth.users = [
+			...(currentMiddleware.basicAuth.users || []),
+			user,
+		];
+	} else {
+		config.http.middlewares[middlewareName] = {
+			basicAuth: {
+				removeHeader: true,
+				users: [user],
+			},
+		};
 	}
 	let appConfig: FileConfig;
 

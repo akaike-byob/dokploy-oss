@@ -93,10 +93,15 @@ export default function Home({ IS_CLOUD, enforceSSO }: Props) {
 
 		setError(
 			normalized.includes("account not linked")
-				? "This account already exists but isn't linked to that sign-in provider yet. Contact your administrator to link it."
-				: normalized.includes("access denied")
-					? "Access was denied by the identity provider."
-					: "We couldn't complete sign-in. Please try again or contact your administrator.",
+				? "An account with this email already exists, but it can't be linked to this sign-in provider: either the account's email address is not verified, or the provider did not verify it. Sign in with your password, or ask the instance owner to mark your email verified."
+				: normalized.includes("sso provider not registered by owner") ||
+						normalized.includes("not registered by the instance owner")
+					? "This SSO provider was not registered by the instance owner, so it cannot sign anyone in. Ask the instance owner to remove it and register it again."
+					: normalized.includes("account deactivated")
+						? "Your account was deactivated after 6 months without an active plan. Contact sales at https://dokploy.com/contact to reactivate it."
+						: normalized.includes("access denied")
+							? "Access was denied by the identity provider."
+							: "We couldn't complete sign-in. Please try again or contact your administrator.",
 		);
 
 		const { error: _removed, ...rest } = router.query;
