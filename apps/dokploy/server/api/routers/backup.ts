@@ -60,10 +60,16 @@ import { z } from "zod";
 import {
 	createTRPCRouter,
 	protectedProcedure,
+	requireSensitiveVerification,
 	withPermission,
 } from "@/server/api/trpc";
 import { audit } from "@/server/api/utils/audit";
 import { assertDatabaseBackupLimit } from "@/server/api/utils/plan-limits";
+import {
+	assertBackupTypeMatchesTarget,
+	assertCanManageWebServerBackup,
+	resolveBackupTarget,
+} from "@/server/api/utils/web-server-backup-access";
 import {
 	apiCreateBackup,
 	apiFindOneBackup,
@@ -71,37 +77,26 @@ import {
 	apiRestoreBackup,
 	apiUpdateBackup,
 } from "@/server/db/schema";
-import {
-	assertBackupTypeMatchesTarget,
-	assertBackupFileInServiceFolder,
-	assertCanManageWebServerBackup,
-	resolveBackupTarget,
-} from "@/server/api/utils/web-server-backup-access";
 import { removeJob, schedule, updateJob } from "@/server/utils/backup";
 
-const findRestoreTargetAppName = async (
-	input: z.infer<typeof apiRestoreBackup>,
+const assertWebServerBackupAccess = async (
+	ctx: {
+		user: { id: string; role: string };
+		session: { activeOrganizationId: string };
+	},
+	destinationId: string,
 ) => {
-	if (input.backupType === "compose") {
-		return (await findComposeById(input.databaseId)).appName;
+	if (IS_CLOUD) {
+		throw new TRPCError({
+			code: "FORBIDDEN",
+			message: "Web-server backups are not available in the cloud version",
+		});
 	}
-	switch (input.databaseType) {
-		case "postgres":
-			return (await findPostgresById(input.databaseId)).appName;
-		case "mysql":
-			return (await findMySqlById(input.databaseId)).appName;
-		case "mariadb":
-			return (await findMariadbById(input.databaseId)).appName;
-		case "mongo":
-			return (await findMongoById(input.databaseId)).appName;
-		case "libsql":
-			return (await findLibsqlById(input.databaseId)).appName;
-		case "web-server":
-			throw new TRPCError({
-				code: "BAD_REQUEST",
-				message: "A web-server restore names no service",
-			});
-	}
+	await assertCanManageWebServerBackup(ctx);
+	await findDestinationByIdForOrganization(
+		destinationId,
+		ctx.session.activeOrganizationId,
+	);
 };
 
 export const backupRouter = createTRPCRouter({
@@ -119,7 +114,7 @@ export const backupRouter = createTRPCRouter({
 						ctx.session.activeOrganizationId,
 					);
 				} else {
-					assertCanManageWebServerBackup(ctx);
+					await assertWebServerBackupAccess(ctx, input.destinationId);
 				}
 
 				if (IS_CLOUD) {
@@ -212,7 +207,7 @@ export const backupRouter = createTRPCRouter({
 					backup: ["read"],
 				});
 			} else {
-				assertCanManageWebServerBackup(ctx);
+				await assertWebServerBackupAccess(ctx, backup.destinationId);
 			}
 
 			return backup;
@@ -239,7 +234,8 @@ export const backupRouter = createTRPCRouter({
 						ctx.session.activeOrganizationId,
 					);
 				} else {
-					assertCanManageWebServerBackup(ctx);
+					await assertWebServerBackupAccess(ctx, existing.destinationId);
+					await assertWebServerBackupAccess(ctx, input.destinationId);
 				}
 
 				await updateBackupById(input.backupId, input);
@@ -282,6 +278,7 @@ export const backupRouter = createTRPCRouter({
 			}
 		}),
 	remove: protectedProcedure
+		.use(requireSensitiveVerification)
 		.input(apiRemoveBackup)
 		.mutation(async ({ input, ctx }) => {
 			try {
@@ -298,7 +295,7 @@ export const backupRouter = createTRPCRouter({
 						backup: ["delete"],
 					});
 				} else {
-					assertCanManageWebServerBackup(ctx);
+					await assertWebServerBackupAccess(ctx, backup.destinationId);
 				}
 
 				const value = await removeBackupById(input.backupId);
@@ -495,8 +492,8 @@ export const backupRouter = createTRPCRouter({
 	manualBackupWebServer: withPermission("backup", "create")
 		.input(apiFindOneBackup)
 		.mutation(async ({ input, ctx }) => {
-			assertCanManageWebServerBackup(ctx);
 			const backup = await findBackupById(input.backupId);
+			await assertWebServerBackupAccess(ctx, backup.destinationId);
 			await runWebServerBackup(backup);
 			await keepLatestNBackups(backup);
 			await audit(ctx, {
@@ -622,6 +619,7 @@ export const backupRouter = createTRPCRouter({
 		}),
 
 	restoreBackupWithLogs: protectedProcedure
+		.use(requireSensitiveVerification)
 		.meta({
 			openapi: {
 				enabled: false,
@@ -632,52 +630,88 @@ export const backupRouter = createTRPCRouter({
 		})
 		.input(apiRestoreBackup)
 		.subscription(async function* ({ input, ctx, signal }) {
-			// The settings page sends the user's id as databaseId, so it names no service here.
-			const isWebServerRestore =
-				input.backupType === "database" && input.databaseType === "web-server";
-			if (isWebServerRestore) {
-				assertCanManageWebServerBackup(ctx);
+			// A compose restore reads databaseId as a compose service whatever databaseType says, so
+			// only a database restore of type web-server may skip the service check.
+			if (
+				input.backupType === "database" &&
+				input.databaseType === "web-server"
+			) {
+				await assertCanManageWebServerBackup(ctx);
 			} else {
+				if (!input.databaseId) {
+					throw new TRPCError({
+						code: "BAD_REQUEST",
+						message: "A target service is required",
+					});
+				}
 				await checkServicePermissionAndAccess(ctx, input.databaseId, {
 					backup: ["restore"],
 				});
-				assertBackupFileInServiceFolder(
-					ctx,
-					await findRestoreTargetAppName(input),
-					input.backupFile,
-				);
 			}
-			const destination = isWebServerRestore
-				? await findDestinationById(input.destinationId)
-				: await findDestinationByIdForOrganization(
-						input.destinationId,
-						ctx.session.activeOrganizationId,
-					);
+			const destination = await findDestinationByIdForOrganization(
+				input.destinationId,
+				ctx.session.activeOrganizationId,
+			);
 			const queue: string[] = [];
 			let done = false;
 			const onLog = (log: string) => queue.push(log);
+			const assertBackupFileInService = (
+				backups: { appName: string }[],
+				...folders: string[]
+			) => {
+				const name = input.backupFile.split("/").at(-1) ?? "";
+				if (
+					input.backupFile.split("/").includes("..") ||
+					// new files start with their backup's appName, older ones sit in <service>/
+					!(
+						backups.some((b) => name.startsWith(`${b.appName}-`)) ||
+						folders.some(
+							(folder) =>
+								input.backupFile.startsWith(`${folder}/`) &&
+								(input.backupFile === `${folder}/${name}` ||
+									!name.startsWith("backup-")),
+						)
+					)
+				) {
+					throw new TRPCError({
+						code: "UNAUTHORIZED",
+						message: "Backup file does not belong to this service",
+					});
+				}
+			};
 			const runRestore = async () => {
 				if (input.backupType === "database") {
 					if (input.databaseType === "postgres") {
 						const postgres = await findPostgresById(input.databaseId);
+						assertBackupFileInService(postgres.backups, postgres.appName);
 						await restorePostgresBackup(postgres, destination, input, onLog);
 					} else if (input.databaseType === "mysql") {
 						const mysql = await findMySqlById(input.databaseId);
+						assertBackupFileInService(mysql.backups, mysql.appName);
 						await restoreMySqlBackup(mysql, destination, input, onLog);
 					} else if (input.databaseType === "mariadb") {
 						const mariadb = await findMariadbById(input.databaseId);
+						assertBackupFileInService(mariadb.backups, mariadb.appName);
 						await restoreMariadbBackup(mariadb, destination, input, onLog);
 					} else if (input.databaseType === "mongo") {
 						const mongo = await findMongoById(input.databaseId);
+						assertBackupFileInService(mongo.backups, mongo.appName);
 						await restoreMongoBackup(mongo, destination, input, onLog);
 					} else if (input.databaseType === "libsql") {
 						const libsql = await findLibsqlById(input.databaseId);
+						assertBackupFileInService(libsql.backups, libsql.appName);
 						await restoreLibsqlBackup(libsql, destination, input, onLog);
 					} else if (input.databaseType === "web-server") {
 						await restoreWebServerBackup(destination, input.backupFile, onLog);
 					}
 				} else if (input.backupType === "compose") {
 					const compose = await findComposeById(input.databaseId);
+					const serviceName = input.metadata?.serviceName;
+					assertBackupFileInService(
+						compose.backups,
+						compose.appName,
+						...(serviceName ? [`${compose.appName}_${serviceName}`] : []),
+					);
 					await restoreComposeBackup(compose, destination, input, onLog);
 				}
 			};

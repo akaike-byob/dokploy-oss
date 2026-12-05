@@ -29,10 +29,21 @@ vi.mock("@dokploy/server/lib/auth", () => ({
 
 vi.mock("@dokploy/server/services/proprietary/sso", () => ({
 	hasSsoProvider: mocks.hasSsoProvider,
+	isSsoEnforced: vi.fn(async () => false),
 }));
 
 vi.mock("@dokploy/server/services/web-server-settings", () => ({
 	updateWebServerSettings: mocks.updateWebServerSettings,
+}));
+
+vi.mock("@dokploy/server", () => ({
+	hasValidLicense: vi.fn(async () => true),
+	isInstanceOwner: vi.fn(async () => true),
+}));
+
+vi.mock("@dokploy/server/services/sensitive-action", () => ({
+	isInstanceSensitiveActionAllowed: vi.fn(async () => true),
+	SENSITIVE_VERIFICATION_REQUIRED: "SENSITIVE_VERIFICATION_REQUIRED",
 }));
 
 vi.mock("@dokploy/server/services/social-auth", () => ({
@@ -101,7 +112,7 @@ describe("enforce SSO across provider changes", () => {
 		expect(mocks.deleteAccounts).toHaveBeenCalledTimes(1);
 	});
 
-	it("leaves account links alone when another organization owns the provider", async () => {
+	it("leaves account links alone when no provider row was removed", async () => {
 		mocks.hasSsoProvider.mockResolvedValue(true);
 		mocks.removedProviders.mockResolvedValue([]);
 

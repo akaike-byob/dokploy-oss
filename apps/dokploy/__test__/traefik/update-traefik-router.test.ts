@@ -3,16 +3,30 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	findServerById: vi.fn(),
 	getTraefikOverview: vi.fn(),
+	isInstanceOwner: vi.fn(),
 	pullTraefikImage: vi.fn(),
 	readEnvironmentVariableList: vi.fn(),
 	readPorts: vi.fn(),
 	writeTraefikSetup: vi.fn(),
 }));
 
-vi.mock("@dokploy/server", () => ({
-	IS_CLOUD: false,
-	...mocks,
-}));
+vi.mock("@dokploy/server", async () => {
+	const { TRPCError } = await import("@trpc/server");
+	return {
+		IS_CLOUD: false,
+		...mocks,
+		assertServerAccess: async (
+			session: { activeOrganizationId: string },
+			serverId?: string | null,
+		) => {
+			if (!serverId) return;
+			const server = await mocks.findServerById(serverId);
+			if (server.organizationId !== session.activeOrganizationId) {
+				throw new TRPCError({ code: "UNAUTHORIZED" });
+			}
+		},
+	};
+});
 
 vi.mock("@dokploy/server/lib/auth", () => ({
 	validateRequest: vi.fn(),
@@ -61,6 +75,7 @@ describe("Traefik update endpoints", () => {
 			serverId,
 			organizationId: serverId === "server-b" ? "org-b" : "org-a",
 		}));
+		mocks.isInstanceOwner.mockResolvedValue(true);
 		mocks.getTraefikOverview.mockResolvedValue(overview("outdated"));
 		mocks.pullTraefikImage.mockResolvedValue(undefined);
 		mocks.readEnvironmentVariableList.mockResolvedValue(TRAEFIK_ENV);
@@ -84,6 +99,24 @@ describe("Traefik update endpoints", () => {
 		).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 		expect(mocks.pullTraefikImage).not.toHaveBeenCalled();
 		expect(mocks.writeTraefikSetup).not.toHaveBeenCalled();
+	});
+
+	it("refuses an admin who is not the instance owner on the panel host", async () => {
+		mocks.isInstanceOwner.mockResolvedValue(false);
+
+		await expect(caller.updateTraefik({})).rejects.toMatchObject({
+			code: "FORBIDDEN",
+		});
+		expect(mocks.pullTraefikImage).not.toHaveBeenCalled();
+		expect(mocks.writeTraefikSetup).not.toHaveBeenCalled();
+	});
+
+	it("lets an admin who is not the instance owner update their organization's server", async () => {
+		mocks.isInstanceOwner.mockResolvedValue(false);
+
+		await expect(caller.updateTraefik({ serverId: "server-a" })).resolves.toBe(
+			true,
+		);
 	});
 
 	it.each(["up-to-date", "newer", "unknown", "custom", "not-found"])(

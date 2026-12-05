@@ -1,13 +1,17 @@
+import { IS_CLOUD } from "@dokploy/server/constants";
 import type { apiCreateBackup } from "@dokploy/server/db/schema";
+import { isInstanceOwner } from "@dokploy/server/services/admin";
 import { TRPCError } from "@trpc/server";
 import type { z } from "zod";
 
 /**
  * A web-server backup holds the whole panel and restoring one replaces it, and the row names no
- * service a member could be granted. So only the roles that may reload the panel may touch one.
+ * service a member could be granted. The panel database holds every organization's sessions and
+ * secrets, so on a self-hosted panel only the instance owner may touch one, not the owner or admin
+ * of whichever organization is active.
  */
-export const assertCanManageWebServerBackup = (ctx: {
-	user: { role: string };
+export const assertCanManageWebServerBackup = async (ctx: {
+	user: { id: string; role: string };
 }) => {
 	if (ctx.user.role !== "owner" && ctx.user.role !== "admin") {
 		throw new TRPCError({
@@ -15,24 +19,40 @@ export const assertCanManageWebServerBackup = (ctx: {
 			message: "Only an owner or admin can manage web server backups",
 		});
 	}
+	if (!IS_CLOUD && !(await isInstanceOwner(ctx.user.id))) {
+		throw new TRPCError({
+			code: "FORBIDDEN",
+			message: "Only the instance owner can manage web server backups",
+		});
+	}
 };
 
 /**
- * A destination is shared across services, so a member could otherwise restore another team's dump
- * into their own database and read it. A compose service's folder is `<appName>_<serviceName>`.
- * Owners and admins may restore across services, which a migration needs.
+ * A destination is shared across services, so a member could otherwise restore another team's
+ * volume archive into their own service and read it. A file sits in `<appName>/`, in the older
+ * `<appName>/<prefix>/`, or in `<prefix>/<appName>/` for one of the service's own prefixes. A
+ * compose service's folder is `<appName>_<serviceName>`. Owners and admins may restore across
+ * services, which a migration needs.
  */
 export const assertBackupFileInServiceFolder = (
 	ctx: { user: { role: string } },
 	appName: string,
 	backupFile: string,
+	prefixes: string[] = [],
 ) => {
 	if (ctx.user.role === "owner" || ctx.user.role === "admin") {
 		return;
 	}
+	const folder = backupFile.slice(0, backupFile.lastIndexOf("/") + 1);
+	const isUnderOwnPrefix = prefixes.some((prefix) => {
+		const trimmed = prefix.trim().replace(/^\/+|\/+$/g, "");
+		return trimmed !== "" && folder === `${trimmed}/${appName}/`;
+	});
 	if (
-		!backupFile.startsWith(`${appName}/`) &&
-		!backupFile.startsWith(`${appName}_`)
+		backupFile.split("/").includes("..") ||
+		(!isUnderOwnPrefix &&
+			!backupFile.startsWith(`${appName}/`) &&
+			!backupFile.startsWith(`${appName}_`))
 	) {
 		throw new TRPCError({
 			code: "UNAUTHORIZED",

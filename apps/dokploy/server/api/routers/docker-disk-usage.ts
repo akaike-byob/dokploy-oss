@@ -23,7 +23,8 @@ export const dockerDiskUsageRouter = createTRPCRouter({
 					throw new TRPCError({ code: "UNAUTHORIZED" });
 				}
 			}
-			return await getDockerDiskUsage(input.serverId);
+			// This page re-reads after a prune, so it must not get a cached scan.
+			return await getDockerDiskUsage(input.serverId, { maxAgeMs: 0 });
 		}),
 
 	getBuildCache: withPermission("docker", "read")

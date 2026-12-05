@@ -20,6 +20,9 @@ Contract implemented here:
 | `getOrganizationOwnerId`| real lookup on the Apache-side `organization` table        |
 | `resolveOrganizationDefaultRole` | real lookup of `organization.default_role`, falling back to `member` unless it names `admin` or a row in `organizationRole` |
 | `getPublicWhitelabelingConfig` | always null; this fork has no whitelabeling |
+| `getForwardAuthSettings` | always undefined; application forward auth is not implemented |
+| `assertPreviewMatchesAuthSettings` | the checks `__test__/traefik/forward-auth.test.ts` specifies; unreachable while the settings are undefined |
+| `createAuditLog` `requestId` | stored inside `metadata`, since `audit_log` has no column for it |
 | `hasSsoProvider` | real lookup: whether any `sso_provider` row exists |
 | `isSsoEnforced` | the stored `enforceSSO` flag, and only while a provider exists |
 

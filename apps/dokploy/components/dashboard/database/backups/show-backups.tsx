@@ -64,7 +64,7 @@ export const ShowBackups = ({
 					compose: () =>
 						api.compose.one.useQuery({ composeId: id }, { enabled: !!id }),
 				};
-	const { data } = api.destination.all.useQuery();
+	const { data } = api.destination.listForBackup.useQuery();
 	const key = backupType === "database" ? databaseType : "compose";
 	const query = queryMap[key as keyof typeof queryMap];
 	const { data: postgres, refetch } = query

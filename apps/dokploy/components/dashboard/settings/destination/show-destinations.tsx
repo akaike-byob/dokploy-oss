@@ -1,4 +1,4 @@
-import { Database, FolderUp, Loader2, Trash2 } from "lucide-react";
+import { Database, FolderUp, Loader2, Lock, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { DialogAction } from "@/components/shared/dialog-action";
 import { Button } from "@/components/ui/button";
@@ -13,13 +13,14 @@ import { api } from "@/utils/api";
 import { HandleDestinations } from "./handle-destinations";
 
 export const ShowDestinations = () => {
+	const utils = api.useUtils();
 	const { data, isPending, refetch } = api.destination.all.useQuery();
 	const { mutateAsync, isPending: isRemoving } =
 		api.destination.remove.useMutation();
 	const { data: permissions } = api.user.getPermissions.useQuery();
 	return (
 		<div className="w-full">
-			<Card className="h-full bg-sidebar  p-2.5 rounded-xl  max-w-5xl mx-auto">
+			<Card className="h-full bg-sidebar  p-1.5 sm:p-2.5 rounded-xl  max-w-5xl mx-auto">
 				<div className="rounded-xl bg-background shadow-md ">
 					<CardHeader className="">
 						<CardTitle className="text-xl flex flex-row gap-2">
@@ -31,7 +32,7 @@ export const ShowDestinations = () => {
 							DigitalOcean Spaces etc.
 						</CardDescription>
 					</CardHeader>
-					<CardContent className="space-y-2 py-8 border-t">
+					<CardContent className="px-3 sm:px-6 space-y-2 py-8 border-t">
 						{isPending ? (
 							<div className="flex flex-row gap-2 items-center justify-center text-sm text-muted-foreground min-h-[25vh]">
 								<span>Loading...</span>
@@ -58,8 +59,14 @@ export const ShowDestinations = () => {
 												>
 													<div className="flex items-center justify-between p-3.5 rounded-lg bg-background border  w-full">
 														<div className="flex flex-col gap-1">
-															<span className="text-sm">
+															<span className="flex items-center gap-1.5 text-sm">
 																{index + 1}. {destination.name}
+																{destination.encryptionEnabled && (
+																	<Lock
+																		className="size-3.5 text-muted-foreground"
+																		aria-label="Encrypted"
+																	/>
+																)}
 															</span>
 															<span className="text-xs text-muted-foreground">
 																Created at:{" "}
@@ -75,7 +82,11 @@ export const ShowDestinations = () => {
 															{permissions?.destination.delete && (
 																<DialogAction
 																	title="Delete Destination"
-																	description="Are you sure you want to delete this destination?"
+																	description={
+																		destination.encryptionKey === null
+																			? "Are you sure you want to delete this destination?"
+																			: "This destination has an encryption key. Deleting it removes the only copy of the key stored in Dokploy, and encrypted backups cannot be restored without it. Make sure the key is stored elsewhere."
+																	}
 																	type="destructive"
 																	onClick={async () => {
 																		await mutateAsync({
@@ -86,6 +97,7 @@ export const ShowDestinations = () => {
 																					"Destination deleted successfully",
 																				);
 																				refetch();
+																				utils.destination.listForBackup.invalidate();
 																			})
 																			.catch(() => {
 																				toast.error(

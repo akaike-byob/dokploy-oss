@@ -10,10 +10,23 @@ const mocks = vi.hoisted(() => ({
 	findDestinationRow: vi.fn(),
 	findServerById: vi.fn(),
 	findDestinationById: vi.fn(),
+	findServiceOwningVolume: vi.fn(),
+	findVolumeBackupPrefixes: vi.fn(),
+	restoreVolume: vi.fn(),
 }));
 
 vi.mock("@dokploy/server/db", () => ({
-	db: { query: { destinations: { findFirst: mocks.findDestinationRow } } },
+	db: {
+		query: {
+			destinations: { findFirst: mocks.findDestinationRow },
+			volumeBackups: { findMany: mocks.findVolumeBackupPrefixes },
+		},
+	},
+}));
+
+vi.mock("@dokploy/server/services/sensitive-action", () => ({
+	isSensitiveActionAllowed: vi.fn(async () => true),
+	SENSITIVE_VERIFICATION_REQUIRED: "SENSITIVE_VERIFICATION_REQUIRED",
 }));
 
 vi.mock("@dokploy/server/services/permission", () => ({
@@ -23,16 +36,18 @@ vi.mock("@dokploy/server/services/permission", () => ({
 
 vi.mock("@dokploy/server", () => ({
 	IS_CLOUD: false,
+	assertVolumeBelongsToService: vi.fn(async () => undefined),
 	createVolumeBackup: mocks.createVolumeBackup,
 	findApplicationById: mocks.findApplicationById,
 	findComposeById: mocks.findComposeById,
 	findDestinationById: mocks.findDestinationById,
+	findServiceOwningVolume: mocks.findServiceOwningVolume,
 	findVolumeBackupById: mocks.findVolumeBackupById,
 	updateVolumeBackup: mocks.updateVolumeBackup,
 	scheduleVolumeBackup: vi.fn(),
 	removeVolumeBackupJob: vi.fn(),
 	removeVolumeBackup: vi.fn(),
-	restoreVolume: vi.fn(),
+	restoreVolume: mocks.restoreVolume,
 	runVolumeBackup: vi.fn(),
 }));
 
@@ -103,6 +118,11 @@ describe("volume backup router guards", () => {
 			appName: "app",
 			serverId: "server-a",
 		});
+		mocks.findServiceOwningVolume.mockResolvedValue({
+			appName: "app",
+			serverId: "server-a",
+		});
+		mocks.findVolumeBackupPrefixes.mockResolvedValue([{ prefix: "daily" }]);
 		mocks.findServerById.mockResolvedValue({ organizationId: "org-a" });
 		mocks.createVolumeBackup.mockResolvedValue({
 			volumeBackupId: "vb-1",
@@ -154,13 +174,23 @@ describe("volume backup router guards", () => {
 			).rejects.toMatchObject({ code: "BAD_REQUEST" });
 		});
 
-		it("refuses a server the service does not run on", async () => {
-			await expect(
-				caller.restoreVolumeBackupWithLogs({
-					...restoreInput,
-					serverId: "server-b",
-				}),
-			).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		it("runs on the service's own server, whatever server the caller names", async () => {
+			const logs = await caller.restoreVolumeBackupWithLogs({
+				...restoreInput,
+				serverId: "server-b",
+			});
+			await new Promise<void>((resolve) =>
+				logs.subscribe({ complete: resolve, error: () => resolve() }),
+			);
+
+			expect(mocks.restoreVolume).toHaveBeenCalledWith(
+				"app-1",
+				"dest-a",
+				"data",
+				restoreInput.backupFileName,
+				"server-a",
+				"application",
+			);
 		});
 
 		it("refuses a member restoring another service's file", async () => {
@@ -169,6 +199,24 @@ describe("volume backup router guards", () => {
 					...restoreInput,
 					backupFileName: "another-team/data.tar",
 					serverId: "server-a",
+				}),
+			).rejects.toThrow("folder");
+		});
+
+		it("accepts a file under one of the service's own prefixes", async () => {
+			await expect(
+				caller.restoreVolumeBackupWithLogs({
+					...restoreInput,
+					backupFileName: "daily/app/data-2026-12-01T10-00-00-000Z.tar",
+				}),
+			).resolves.toBeDefined();
+		});
+
+		it("refuses another service's folder under the same prefix", async () => {
+			await expect(
+				caller.restoreVolumeBackupWithLogs({
+					...restoreInput,
+					backupFileName: "daily/another-team/data.tar",
 				}),
 			).rejects.toThrow("folder");
 		});

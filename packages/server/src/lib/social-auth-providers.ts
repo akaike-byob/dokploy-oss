@@ -18,14 +18,20 @@ export type StoredSocialCredentials = Partial<
  * better-auth resolves a social provider out of `context.socialProviders`, an array built once
  * from the options the instance was created with. Credentials registered from the panel land in
  * the database instead, so the provider has to be rebuilt with them before a handler looks it
- * up. These are the endpoints that do the lookup: `/sign-in/social` and `/link-social` start a
- * flow, `/callback/:id` finishes one, and the `/account/*` endpoints refresh or revoke a token.
+ * up. These are the endpoints that do the lookup in better-auth 1.6: `/sign-in/social` and
+ * `/link-social` start a flow, `/callback/:id` finishes one, and `/get-access-token`,
+ * `/refresh-token` and `/account-info` use a linked account's tokens.
  */
 export const resolvesSocialProvider = (path: string | undefined): boolean =>
 	Boolean(path) &&
-	["/sign-in/social", "/link-social", "/callback/", "/account/"].some(
-		(prefix) => path?.startsWith(prefix),
-	);
+	[
+		"/sign-in/social",
+		"/link-social",
+		"/callback/",
+		"/get-access-token",
+		"/refresh-token",
+		"/account-info",
+	].some((prefix) => path?.startsWith(prefix));
 
 const providerFactories: Record<
 	SocialAuthProviderId,

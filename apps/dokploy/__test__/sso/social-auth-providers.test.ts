@@ -19,7 +19,9 @@ describe("resolvesSocialProvider", () => {
 			"/sign-in/social",
 			"/link-social",
 			"/callback/google",
-			"/account/unlink-account",
+			"/get-access-token",
+			"/refresh-token",
+			"/account-info",
 		]) {
 			expect(resolvesSocialProvider(path)).toBe(true);
 		}
@@ -30,6 +32,8 @@ describe("resolvesSocialProvider", () => {
 			"/get-session",
 			"/sign-in/email",
 			"/sso/callback/akaike-portal",
+			"/unlink-account",
+			"/list-accounts",
 			undefined,
 		]) {
 			expect(resolvesSocialProvider(path)).toBe(false);

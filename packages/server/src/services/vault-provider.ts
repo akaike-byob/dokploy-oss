@@ -27,19 +27,6 @@ const SENSITIVE_FIELDS: Record<VaultProviderConfig["providerType"], string[]> =
 		phase: ["token"],
 	};
 
-/** The fields that decide which host receives the secret. */
-const DESTINATION_FIELDS: Record<VaultProviderConfig["providerType"], string[]> =
-	{
-		hashicorp: ["url"],
-		infisical: ["siteUrl"],
-		aws: ["region", "endpoint"],
-		"aws-parameter-store": ["region", "endpoint"],
-		doppler: [],
-		azure: ["vaultUri"],
-		scaleway: ["region", "apiUrl"],
-		phase: ["apiUrl"],
-	};
-
 export const maskVaultProviderConfig = (
 	config: VaultProviderConfig,
 ): VaultProviderConfig => {
@@ -57,7 +44,10 @@ export const mergeVaultProviderConfig = (
 	existing: VaultProviderConfig,
 ): VaultProviderConfig => {
 	const merged: Record<string, unknown> = { ...incoming };
-	for (const field of SENSITIVE_FIELDS[incoming.providerType]) {
+	const previous = existing as Record<string, unknown>;
+	const sensitive = SENSITIVE_FIELDS[incoming.providerType];
+	let restored = false;
+	for (const field of sensitive) {
 		if (merged[field] === VAULT_SECRET_MASK) {
 			if (incoming.providerType !== existing.providerType) {
 				throw new TRPCError({
@@ -66,21 +56,24 @@ export const mergeVaultProviderConfig = (
 						"Credentials must be re-entered when changing the provider type",
 				});
 			}
-			const destinationChanged = DESTINATION_FIELDS[
-				incoming.providerType
-			].some(
-				(destination) =>
-					merged[destination] !==
-					(existing as Record<string, unknown>)[destination],
-			);
-			if (destinationChanged) {
+			merged[field] = previous[field];
+			restored = true;
+		}
+	}
+	if (restored) {
+		const keys = new Set([...Object.keys(merged), ...Object.keys(previous)]);
+		for (const key of keys) {
+			if (sensitive.includes(key)) continue;
+			if (
+				JSON.stringify(merged[key] ?? null) !==
+				JSON.stringify(previous[key] ?? null)
+			) {
 				throw new TRPCError({
 					code: "BAD_REQUEST",
 					message:
-						"Enter the credentials again to change where they are sent",
+						"Credentials must be re-entered when changing the connection settings",
 				});
 			}
-			merged[field] = (existing as Record<string, unknown>)[field];
 		}
 	}
 	return merged as VaultProviderConfig;
@@ -90,44 +83,38 @@ const isUniqueNameViolation = (error: unknown) =>
 	error instanceof Error &&
 	error.message.includes("vault_provider_org_name_idx");
 
-const validateAssignments = async (
+const sanitizeAssignments = async (
 	assignments: VaultProviderAssignment[],
 	organizationId: string,
-) => {
+): Promise<VaultProviderAssignment[]> => {
 	const orgProjects = await db.query.projects.findMany({
 		where: eq(projects.organizationId, organizationId),
 		with: { environments: true },
 	});
-	for (const assignment of assignments) {
+	return assignments.flatMap((assignment) => {
 		const project = orgProjects.find(
 			(p) => p.projectId === assignment.projectId,
 		);
-		if (!project) {
-			throw new TRPCError({
-				code: "BAD_REQUEST",
-				message: "Assignment references a project outside this organization",
-			});
-		}
+		if (!project) return [];
 		const environmentIds = new Set(
 			project.environments.map((e) => e.environmentId),
 		);
-		for (const environmentId of assignment.environmentIds) {
-			if (!environmentIds.has(environmentId)) {
-				throw new TRPCError({
-					code: "BAD_REQUEST",
-					message:
-						"Assignment references an environment outside the selected project",
-				});
-			}
-		}
-	}
+		const kept = assignment.environmentIds.filter((id) =>
+			environmentIds.has(id),
+		);
+		if (assignment.environmentIds.length > 0 && kept.length === 0) return [];
+		return [{ projectId: assignment.projectId, environmentIds: kept }];
+	});
 };
 
 export const createVaultProvider = async (
 	input: z.infer<typeof apiCreateVaultProvider>,
 	organizationId: string,
 ) => {
-	await validateAssignments(input.assignments, organizationId);
+	const assignments = await sanitizeAssignments(
+		input.assignments,
+		organizationId,
+	);
 	try {
 		const newProvider = await db
 			.insert(vaultProvider)
@@ -135,7 +122,7 @@ export const createVaultProvider = async (
 				name: input.name,
 				providerType: input.config.providerType,
 				config: input.config,
-				assignments: input.assignments,
+				assignments,
 				organizationId,
 			})
 			.returning()
@@ -203,7 +190,10 @@ export const updateVaultProvider = async (
 ) => {
 	const existing = await findVaultProviderById(vaultProviderId);
 	const mergedConfig = mergeVaultProviderConfig(config, existing.config);
-	await validateAssignments(assignments, existing.organizationId);
+	const sanitizedAssignments = await sanitizeAssignments(
+		assignments,
+		existing.organizationId,
+	);
 
 	try {
 		const updated = await db
@@ -212,7 +202,7 @@ export const updateVaultProvider = async (
 				name,
 				providerType: mergedConfig.providerType,
 				config: mergedConfig,
-				assignments,
+				assignments: sanitizedAssignments,
 			})
 			.where(eq(vaultProvider.vaultProviderId, vaultProviderId))
 			.returning()

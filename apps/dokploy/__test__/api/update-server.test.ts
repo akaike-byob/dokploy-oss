@@ -29,6 +29,8 @@ vi.mock("@dokploy/server", () => ({
 	getUpdateData: mockGetUpdateData,
 	getWebServerSettings: noop,
 	IS_CLOUD: false,
+	// The panel is updated by its instance owner.
+	isInstanceOwner: async () => true,
 	parseRawConfig: noop,
 	paths: () => ({
 		MAIN_TRAEFIK_PATH: "/tmp",

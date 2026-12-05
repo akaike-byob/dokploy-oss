@@ -37,6 +37,7 @@ export const execAsync = async (
 		env?: NodeJS.ProcessEnv;
 		shell?: string;
 		maxBuffer?: number;
+		timeout?: number;
 	},
 ): Promise<{ stdout: string; stderr: string }> => {
 	try {
@@ -135,9 +136,12 @@ export const execAsyncStream = (
 export const execFileAsync = async (
 	command: string,
 	args: string[],
-	options: { input?: string } = {},
+	options: { input?: string; timeoutMs?: number } = {},
 ): Promise<{ stdout: string; stderr: string }> => {
-	const child = execFile(command, args);
+	const child =
+		options.timeoutMs === undefined
+			? execFile(command, args)
+			: execFile(command, args, { timeout: options.timeoutMs });
 
 	return new Promise((resolve, reject) => {
 		let stdout = "";
@@ -152,7 +156,9 @@ export const execFileAsync = async (
 		});
 
 		child.on("close", (code) => {
-			if (code === 0) {
+			if (child.killed && options.timeoutMs !== undefined) {
+				reject(new Error(`Command timed out after ${options.timeoutMs} ms`));
+			} else if (code === 0) {
 				resolve({ stdout, stderr });
 			} else {
 				reject(

@@ -1,4 +1,5 @@
 import {
+	assertServerAccess,
 	createRegistry,
 	dockerLogin,
 	findRegistryById,
@@ -19,11 +20,34 @@ import {
 	apiUpdateRegistry,
 	registry,
 } from "@/server/db/schema";
-import { createTRPCRouter, withPermission } from "../trpc";
+import {
+	createTRPCRouter,
+	requireSensitiveVerification,
+	withPermission,
+} from "../trpc";
+
+// "none" is the form's value for the panel host; createRegistry and updateRegistry log in over
+// SSH to any other server id.
+const assertLoginServerAccess = async (
+	session: { userId: string; activeOrganizationId: string },
+	serverId: string | undefined,
+) => {
+	if (serverId && serverId !== "none") {
+		await assertServerAccess(session, serverId);
+	}
+};
+
+// A test login runs on the panel host for "none", so it gets the panel host's
+// check: allowed when self-hosted, refused on Dokploy Cloud.
+const getTestLoginServerId = (serverId: string | undefined) =>
+	serverId === "none" ? null : (serverId ?? null);
+
 export const registryRouter = createTRPCRouter({
 	create: withPermission("registry", "create")
+		.use(requireSensitiveVerification)
 		.input(apiCreateRegistry)
 		.mutation(async ({ ctx, input }) => {
+			await assertLoginServerAccess(ctx.session, input.serverId);
 			const reg = await createRegistry(input, ctx.session.activeOrganizationId);
 			await audit(ctx, {
 				action: "create",
@@ -34,6 +58,7 @@ export const registryRouter = createTRPCRouter({
 			return reg;
 		}),
 	remove: withPermission("registry", "delete")
+		.use(requireSensitiveVerification)
 		.input(apiRemoveRegistry)
 		.mutation(async ({ ctx, input }) => {
 			const registry = await findRegistryById(input.registryId);
@@ -49,9 +74,13 @@ export const registryRouter = createTRPCRouter({
 				resourceId: registry.registryId,
 				resourceName: registry.registryName,
 			});
-			return await removeRegistry(input.registryId);
+			const { password: _password, ...removed } = await removeRegistry(
+				input.registryId,
+			);
+			return removed;
 		}),
 	update: withPermission("registry", "create")
+		.use(requireSensitiveVerification)
 		.input(apiUpdateRegistry)
 		.mutation(async ({ input, ctx }) => {
 			const { registryId, ...rest } = input;
@@ -62,6 +91,7 @@ export const registryRouter = createTRPCRouter({
 					message: "You are not allowed to update this registry",
 				});
 			}
+			await assertLoginServerAccess(ctx.session, rest.serverId);
 			const application = await updateRegistry(registryId, {
 				...rest,
 			});
@@ -84,6 +114,7 @@ export const registryRouter = createTRPCRouter({
 	all: withPermission("registry", "read").query(async ({ ctx }) => {
 		const registryResponse = await db.query.registry.findMany({
 			where: eq(registry.organizationId, ctx.session.activeOrganizationId),
+			columns: { password: false },
 		});
 		return registryResponse;
 	}),
@@ -101,7 +132,11 @@ export const registryRouter = createTRPCRouter({
 		}),
 	testRegistry: withPermission("registry", "read")
 		.input(apiTestRegistry)
-		.mutation(async ({ input }) => {
+		.mutation(async ({ input, ctx }) => {
+			await assertServerAccess(
+				ctx.session,
+				getTestLoginServerId(input.serverId),
+			);
 			try {
 				if (IS_CLOUD && !input.serverId) {
 					throw new TRPCError({
@@ -132,6 +167,10 @@ export const registryRouter = createTRPCRouter({
 	testRegistryById: withPermission("registry", "read")
 		.input(apiTestRegistryById)
 		.mutation(async ({ input, ctx }) => {
+			await assertServerAccess(
+				ctx.session,
+				getTestLoginServerId(input.serverId),
+			);
 			try {
 				const registryData = await db.query.registry.findFirst({
 					where: eq(registry.registryId, input.registryId ?? ""),

@@ -24,4 +24,17 @@ export const forwardAuthRouter = createTRPCRouter({
 	disable: protectedProcedure
 		.input(z.object({ domainId: z.string() }))
 		.mutation(notImplemented),
+	setAllowlist: protectedProcedure
+		.input(
+			z.object({
+				applicationId: z.string(),
+				emails: z.array(z.string()),
+				groups: z.array(z.string()),
+				emailDomains: z.array(z.string()),
+			}),
+		)
+		.mutation(notImplemented),
+	setPreviewEnabled: protectedProcedure
+		.input(z.object({ applicationId: z.string(), enabled: z.boolean() }))
+		.mutation(notImplemented),
 });
